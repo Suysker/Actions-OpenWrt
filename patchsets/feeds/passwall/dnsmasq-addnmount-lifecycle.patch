@@ -17,12 +17,12 @@ diff --git a/luci-app-passwall/root/usr/share/passwall/app.sh b/luci-app-passwal
  	rm -rf $GLOBAL_DNSMASQ_CONF
  	rm -rf $GLOBAL_DNSMASQ_CONF_PATH
  	[ "1" = "1" ] && {
-@@ -1939,8 +1945,6 @@ stop() {
+@@ -1811,8 +1817,6 @@
  			uci -q commit ${CONFIG}
  		}
  		if [ -z "${ACL_default_dns_port}" ] || [ -n "${bak_dnsmasq_dns_redirect}" ]; then
 -			uci -q del_list dhcp.@dnsmasq[0].addnmount="${GLOBAL_DNSMASQ_CONF_PATH}"
 -			uci -q commit dhcp
- 			lua $APP_PATH/helper_dnsmasq.lua restart -LOG 0
- 		fi
- 		[ -n "${bak_bridge_nf_ipt}" ] && sysctl -w net.bridge.bridge-nf-call-iptables=${bak_bridge_nf_ipt} >/dev/null 2>&1
+ 			# 重启前后都由全局代理使用系统 dnsmasq 时，交给 start_dns() 加载新配置。
+ 			# 单独停服、禁用全局代理、切换模式或启动失败时，由 stop() 恢复系统 DNS。
+ 			local restart_dnsmasq=1

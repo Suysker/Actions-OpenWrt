@@ -492,7 +492,7 @@ def version_tuple(value: str) -> tuple[int, int, int]:
     return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
 
 
-def select_haproxy_branch(index_html: str) -> str:
+def haproxy_lts_branches(index_html: str) -> list[str]:
     branches = {
         match.group(1)
         for match in re.finditer(r'href=["\']([0-9]+\.[0-9]+)/["\']', index_html)
@@ -500,7 +500,7 @@ def select_haproxy_branch(index_html: str) -> str:
     }
     if not branches:
         raise ResolutionError("HAProxy download index contains no LTS branch")
-    return max(branches, key=lambda item: tuple(map(int, item.split("."))))
+    return sorted(branches, key=lambda item: tuple(map(int, item.split("."))), reverse=True)
 
 
 def select_haproxy_release(releases: dict[str, Any], override: str | None) -> str:
@@ -515,34 +515,62 @@ def select_haproxy_release(releases: dict[str, Any], override: str | None) -> st
     return max(stable, key=version_tuple)
 
 
+def haproxy_release_sha256(release: Any, filename: str) -> str:
+    if not isinstance(release, dict) or release.get("file") != filename:
+        raise ResolutionError(f"invalid HAProxy release record for {filename}")
+    sha256 = release.get("sha256")
+    if not isinstance(sha256, str):
+        raise ResolutionError(f"missing HAProxy release hash for {filename}")
+    return require_sha256(sha256, "HAProxy release hash")
+
+
 def resolve_haproxy() -> dict[str, Any]:
     override = os.environ.get("HAPROXY_VERSION", "").strip() or None
     if override:
-        branch = ".".join(override.split(".")[:2])
         if version_tuple(override)[1] % 2:
             raise ResolutionError("HAPROXY_VERSION must select an even-numbered LTS branch")
+        branches = [".".join(override.split(".")[:2])]
     else:
-        branch = select_haproxy_branch(download_text("https://www.haproxy.org/download/"))
+        branches = haproxy_lts_branches(download_text("https://www.haproxy.org/download/"))
 
-    metadata_url = f"https://www.haproxy.org/download/{branch}/src/releases.json"
-    metadata = json.loads(download_text(metadata_url))
-    if metadata.get("branch") != branch or not isinstance(metadata.get("releases"), dict):
-        raise ResolutionError(f"invalid HAProxy release metadata for branch {branch}")
-    version = select_haproxy_release(metadata["releases"], override)
-    release = metadata["releases"][version]
-    expected = require_sha256(release.get("sha256", ""), "HAProxy release hash")
-    filename = release.get("file")
-    if filename != f"haproxy-{version}.tar.gz":
-        raise ResolutionError(f"unexpected HAProxy release filename: {filename!r}")
-    url = f"https://www.haproxy.org/download/{branch}/src/{filename}"
-    return {
-        "policy": "exact-override" if override else "latest-lts",
-        "branch": branch,
-        "version": version,
-        "url": url,
-        "sha256": expected,
-        "metadata_url": metadata_url,
-    }
+    for branch in branches:
+        base_url = f"https://www.haproxy.org/download/{branch}/src"
+        metadata_url = f"{base_url}/releases.json"
+        try:
+            metadata = json.loads(download_text(metadata_url))
+        except json.JSONDecodeError as exc:
+            raise ResolutionError(f"invalid HAProxy release JSON for branch {branch}") from exc
+        if not isinstance(metadata, dict) or metadata.get("branch") != branch:
+            raise ResolutionError(f"invalid HAProxy release metadata for branch {branch}")
+        releases = metadata.get("releases")
+        if not isinstance(releases, dict) or not releases:
+            raise ResolutionError(f"invalid HAProxy release metadata for branch {branch}")
+
+        if not override and not any(SEMVER_RE.fullmatch(version) for version in releases):
+            # A published, verifiable development branch is not yet eligible.
+            latest = metadata.get("latest_release")
+            if not isinstance(latest, str) or latest not in releases:
+                raise ResolutionError(f"invalid HAProxy latest release for branch {branch}")
+            for version, release in releases.items():
+                if not re.fullmatch(rf"{re.escape(branch)}-(?:dev|rc)[0-9]+", version):
+                    raise ResolutionError(f"invalid HAProxy prerelease version: {version!r}")
+                haproxy_release_sha256(release, f"devel/haproxy-{version}.tar.gz")
+            continue
+
+        version = select_haproxy_release(releases, override)
+        if version.rsplit(".", 1)[0] != branch:
+            raise ResolutionError(f"HAProxy release {version} does not belong to branch {branch}")
+        filename = f"haproxy-{version}.tar.gz"
+        return {
+            "policy": "exact-override" if override else "latest-lts",
+            "branch": branch,
+            "version": version,
+            "url": f"{base_url}/{filename}",
+            "sha256": haproxy_release_sha256(releases[version], filename),
+            "metadata_url": metadata_url,
+        }
+
+    raise ResolutionError("HAProxy download index contains no LTS branch with a stable release")
 
 
 def github_release(repo: str, override: str | None) -> dict[str, Any]:
