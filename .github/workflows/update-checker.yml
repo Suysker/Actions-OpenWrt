@@ -2,7 +2,7 @@ name: OpenWrt Upstream Update Monitor
 
 on:
   schedule:
-    - cron: '23 3 * * *'
+    - cron: '27 3 * * *'
       timezone: Asia/Shanghai
 
 permissions:
