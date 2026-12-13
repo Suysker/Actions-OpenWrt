@@ -2,7 +2,7 @@ diff --git a/target/linux/generic/hack-7.3/650-zz-xt-flowoffload-path-context.pa
 new file mode 100644
 --- /dev/null
 +++ b/target/linux/generic/hack-7.3/650-zz-xt-flowoffload-path-context.patch
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,36 @@
 +Subject: netfilter: port xt_FLOWOFFLOAD to Linux 7.3 path API
 +
 +Include the x_tables header explicitly. Populate the forwarding context
@@ -28,7 +28,7 @@ new file mode 100644
 + 	struct neighbour *n;
 + 	u8 nud_state;
 + 
-+@@ -383,6 +387,8 @@
++@@ -383,7 +387,9 @@
 + 		return -1;
 + 
 + out:
@@ -38,3 +38,4 @@ new file mode 100644
 ++	return dev_fill_forward_path(&ctx, stack);
 + }
 + 
++ static void nf_dev_forward_path(struct nf_flow_route *route,
