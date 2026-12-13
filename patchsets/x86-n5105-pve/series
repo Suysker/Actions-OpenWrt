@@ -1,1 +1,2 @@
-# N5105 PVE behavior patches. Intentionally empty; Lean owns the x86 target.
+# N5105 PVE compatibility patches.
+linux-7.3-xt-flowoffload.patch

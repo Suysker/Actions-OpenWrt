@@ -1,0 +1,40 @@
+diff --git a/target/linux/generic/hack-7.3/650-zz-xt-flowoffload-path-context.patch b/target/linux/generic/hack-7.3/650-zz-xt-flowoffload-path-context.patch
+new file mode 100644
+--- /dev/null
++++ b/target/linux/generic/hack-7.3/650-zz-xt-flowoffload-path-context.patch
+@@ -0,0 +1,35 @@
++Subject: netfilter: port xt_FLOWOFFLOAD to Linux 7.3 path API
++
++Include the x_tables header explicitly. Populate the forwarding context
++the same way as the in-tree nft flow-table implementation.
++
++--- a/net/netfilter/xt_FLOWOFFLOAD.c
+++++ b/net/netfilter/xt_FLOWOFFLOAD.c
++@@ -8,6 +8,7 @@
++ #include <linux/module.h>
++ #include <linux/init.h>
++ #include <linux/netfilter.h>
+++#include <linux/netfilter/x_tables.h>
++ #include <linux/netfilter/xt_FLOWOFFLOAD.h>
++ #include <linux/if_vlan.h>
++ #include <net/ip.h>
++@@ -363,6 +364,9 @@
++ {
++ 	const void *daddr = &ct->tuplehash[!dir].tuple.src.u3;
++ 	struct net_device *dev = dst_cache->dev;
+++	struct net_device_path_ctx ctx = {
+++		.dev = dev,
+++	};
++ 	struct neighbour *n;
++ 	u8 nud_state;
++ 
++@@ -383,6 +387,8 @@
++ 		return -1;
++ 
++ out:
++-	return dev_fill_forward_path(dev, ha, stack);
+++	ether_addr_copy(ctx.daddr, ha);
+++
+++	return dev_fill_forward_path(&ctx, stack);
++ }
++ 
