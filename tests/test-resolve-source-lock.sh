@@ -34,6 +34,77 @@ with mock.patch.dict(module.os.environ, {}, clear=True), \
     assert resolved["version"] == "3.4.2"
     assert resolved["sha256"] == "c" * 64
 
+# A newly opened even branch is not stable until its first release.
+haproxy_index = (fixtures / "haproxy-index.html").read_text()
+haproxy_index += '<a href="3.6/">3.6</a>'
+haproxy_stable = (fixtures / "haproxy-releases.json").read_text()
+haproxy_devel = {
+    "branch": "3.6",
+    "latest_release": "3.6-dev0",
+    "releases": {
+        "3.6-dev0": {"file": "devel/haproxy-3.6-dev0.tar.gz", "sha256": "a" * 64},
+    },
+}
+with mock.patch.dict(module.os.environ, {}, clear=True), \
+     mock.patch.object(module, "download_text", side_effect=[
+         haproxy_index, json.dumps(haproxy_devel), haproxy_stable,
+     ]) as download:
+    assert module.resolve_haproxy()["version"] == "3.4.2"
+    assert [call.args[0] for call in download.call_args_list] == [
+        "https://www.haproxy.org/download/",
+        "https://www.haproxy.org/download/3.6/src/releases.json",
+        "https://www.haproxy.org/download/3.4/src/releases.json",
+    ]
+
+haproxy_promoted = json.loads(json.dumps(haproxy_devel))
+haproxy_promoted["latest_release"] = "3.6.0"
+haproxy_promoted["releases"]["3.6.0"] = {
+    "file": "haproxy-3.6.0.tar.gz", "sha256": "b" * 64,
+}
+with mock.patch.dict(module.os.environ, {}, clear=True), \
+     mock.patch.object(module, "download_text", side_effect=[
+         haproxy_index, json.dumps(haproxy_promoted),
+     ]) as download:
+    assert module.resolve_haproxy()["version"] == "3.6.0"
+    assert download.call_count == 2
+
+haproxy_corrupt = json.loads(json.dumps(haproxy_devel))
+haproxy_corrupt["releases"]["3.6-dev0"]["sha256"] = "invalid"
+for unavailable in (
+    module.ResolutionError("HAProxy upstream unavailable"),
+    "{invalid json",
+    json.dumps({"branch": "3.6", "releases": {}}),
+    json.dumps(haproxy_corrupt),
+    json.dumps({"branch": "3.4", "releases": haproxy_devel["releases"]}),
+):
+    with mock.patch.dict(module.os.environ, {}, clear=True), \
+         mock.patch.object(module, "download_text", side_effect=[
+             haproxy_index, unavailable, haproxy_stable,
+         ]) as download:
+        try:
+            module.resolve_haproxy()
+        except module.ResolutionError:
+            pass
+        else:
+            raise AssertionError("invalid higher branch metadata was silently bypassed")
+        assert download.call_count == 2
+
+with mock.patch.dict(module.os.environ, {"HAPROXY_VERSION": "3.4.1"}, clear=True), \
+     mock.patch.object(module, "download_text", return_value=haproxy_stable) as download:
+    assert module.resolve_haproxy()["version"] == "3.4.1"
+    download.assert_called_once_with("https://www.haproxy.org/download/3.4/src/releases.json")
+
+with mock.patch.dict(module.os.environ, {"HAPROXY_VERSION": "3.6.0"}, clear=True), \
+     mock.patch.object(module, "download_text", return_value=json.dumps(haproxy_devel)) as download:
+    try:
+        module.resolve_haproxy()
+    except module.ResolutionError:
+        pass
+    else:
+        raise AssertionError("missing exact override was silently bypassed")
+    download.assert_called_once_with("https://www.haproxy.org/download/3.6/src/releases.json")
+
+
 release = {"tag_name": "202601010001", "assets": [{
     "name": "geoip.dat", "digest": "sha256:" + "d" * 64,
     "browser_download_url": "https://github.com/Loyalsoldier/geoip/releases/download/202601010001/geoip.dat",
@@ -267,7 +338,7 @@ assert ("default", "luci") in [
 ]
 
 index = (fixtures / "haproxy-index.html").read_text(encoding="utf-8")
-assert module.select_haproxy_branch(index) == "3.4"
+assert module.haproxy_lts_branches(index)[0] == "3.4"
 releases = json.loads((fixtures / "haproxy-releases.json").read_text(encoding="utf-8"))
 assert module.select_haproxy_release(releases["releases"], None) == "3.4.2"
 assert module.select_haproxy_release(releases["releases"], "3.4.1") == "3.4.1"
