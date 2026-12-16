@@ -21,7 +21,7 @@ from typing import Any, Iterable
 
 from bbr3_module_version import BBRModuleVersionError, validate_policy_compatibility
 from kernel_patch import KernelPatchError, inspect_patch
-from bbr3_patch import rebase_timer_context
+from bbr3_patch import adapt_bbr_patch, rebase_timer_context
 from kernel_selection import (
     KernelSelectionError,
     apply_channel_override,
@@ -830,7 +830,7 @@ def resolve_bbr_port(
             raw_url = github_raw_url(repo_url, resolved["commit"], origin_path)
             payload = download_bytes(raw_url)
             origin_sha256 = hashlib.sha256(payload).hexdigest()
-            payload = rebase_timer_context(payload)
+            payload = adapt_bbr_patch(payload)
             artifact_sha256 = hashlib.sha256(payload).hexdigest()
             try:
                 inspect_patch(payload)
@@ -933,7 +933,13 @@ def materialize_bbr_patches(lock: dict[str, Any], output: pathlib.Path) -> int:
                     f"expected {expected}, got {actual}"
                 )
             if "origin_sha256" in patch:
-                payload = rebase_timer_context(payload)
+                # An older lock can already attest to the timer-only bytes.
+                timer_only = rebase_timer_context(payload)
+                payload = (
+                    timer_only
+                    if hashlib.sha256(timer_only).hexdigest() == patch["sha256"]
+                    else adapt_bbr_patch(payload)
+                )
             if hashlib.sha256(payload).hexdigest() != patch["sha256"]:
                 raise ResolutionError(
                     f"BBRv3 materialized patch hash mismatch for {patch['origin_path']}"
