@@ -1,4 +1,4 @@
-"""Bounded context-only rebase of the upstream BBR app-limited timer hook."""
+"""Bounded context adaptations of upstream BBRv3 patches."""
 
 import re
 
@@ -16,6 +16,26 @@ _TIMER_HUNK = re.compile(
     rb" \ttcp_mstamp_refresh\(tcp_sk\(sk\)\);\n"
     rb" \tevent = icsk->icsk_pending;\n \n)"
 )
+
+
+# Linux 6.12.122 added rcv_collapse_credit immediately after rcv_ooopack.
+# Anchor fast_ack_mode between the preceding resets of independent fields;
+# both kernels still reset the same fields before Fast Open cleanup.
+_DISCONNECT_HUNK = re.compile(
+    rb"(--- a/net/ipv4/tcp\.c\n\+\+\+ b/net/ipv4/tcp\.c\n)"
+    rb"@@ -(\d+),6 \+(\d+),7 @@ (int tcp_disconnect\(struct sock \*sk, int flags\)\n)"
+    rb"( \ttp->rx_opt\.dsack = 0;\n \ttp->rx_opt\.num_sacks = 0;\n)"
+    rb"( \ttp->rcv_ooopack = 0;\n)(\+\ttp->fast_ack_mode = 0;\n)"
+    rb" \n \n \t/\* Clean up fastopen related fields \*/\n"
+)
+
+
+def adapt_bbr_patch(payload: bytes) -> bytes:
+    def disconnect(match: re.Match[bytes]) -> bytes:
+        header = f"@@ -{int(match[2])},3 +{int(match[3])},4 @@ ".encode("ascii")
+        return match[1] + header + match[4] + match[5] + match[7] + match[6]
+
+    return _DISCONNECT_HUNK.sub(disconnect, rebase_timer_context(payload))
 
 
 def rebase_timer_context(payload: bytes) -> bytes:
