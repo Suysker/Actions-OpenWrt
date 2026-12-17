@@ -5,7 +5,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
-from bbr3_patch import rebase_timer_context
+from bbr3_patch import adapt_bbr_patch, rebase_timer_context
 
 original = (
     b"--- a/net/ipv4/tcp_timer.c\n+++ b/net/ipv4/tcp_timer.c\n"
@@ -32,4 +32,25 @@ for changed in (
 ):
     assert rebase_timer_context(changed) == changed
 assert rebase_timer_context(b"unrelated patch\n") == b"unrelated patch\n"
-print("BBRv3 timer-context rebase tests passed.")
+disconnect = (
+    b"--- a/net/ipv4/tcp.c\n+++ b/net/ipv4/tcp.c\n"
+    b"@@ -3397,6 +3397,7 @@ int tcp_disconnect(struct sock *sk, int flags)\n"
+    b" \ttp->rx_opt.dsack = 0;\n \ttp->rx_opt.num_sacks = 0;\n"
+    b" \ttp->rcv_ooopack = 0;\n+\ttp->fast_ack_mode = 0;\n"
+    b" \n \n \t/* Clean up fastopen related fields */\n"
+)
+expected_disconnect = (
+    b"--- a/net/ipv4/tcp.c\n+++ b/net/ipv4/tcp.c\n"
+    b"@@ -3397,3 +3397,4 @@ int tcp_disconnect(struct sock *sk, int flags)\n"
+    b" \ttp->rx_opt.dsack = 0;\n \ttp->rx_opt.num_sacks = 0;\n"
+    b"+\ttp->fast_ack_mode = 0;\n \ttp->rcv_ooopack = 0;\n"
+)
+assert adapt_bbr_patch(disconnect + original) == expected_disconnect + expected
+assert adapt_bbr_patch(expected_disconnect) == expected_disconnect
+for field in (
+    disconnect.replace(b"tcp_disconnect", b"other_function"),
+    disconnect.replace(b"fast_ack_mode = 0", b"fast_ack_mode = 1"),
+    disconnect.replace(b"Clean up fastopen", b"More than fastopen"),
+):
+    assert adapt_bbr_patch(field) == field
+print("BBRv3 bounded patch context tests passed.")
