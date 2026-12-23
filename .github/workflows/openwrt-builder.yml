@@ -257,6 +257,8 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/install-profile-feeds.sh" \
             "$OPENWRT_ROOT" "$GITHUB_WORKSPACE/profile-input/required.txt" \
             "$GITHUB_WORKSPACE/profile-feed-install-report.txt"
+          bash "$GITHUB_WORKSPACE/scripts/select-package-providers.sh" --check \
+            "$OPENWRT_ROOT" "$GITHUB_WORKSPACE/provider-install-check-report.txt"
 
       - name: Apply Locked Sources and Patch Sets
         shell: bash
@@ -351,7 +353,7 @@ jobs:
           diagnostics="$GITHUB_WORKSPACE/diagnostics/$PROFILE"
           mkdir -p "$diagnostics"
           for file in runner-report.txt provider-selection-report.txt \
-            provider-contract.txt \
+            provider-contract.txt provider-install-check-report.txt \
             profile-feed-install-report.txt \
             artifact-override-report.json patch-report.txt profile-contract-report.txt \
             config.effective package-list.txt forbidden-packages.detected.txt \
