@@ -75,6 +75,37 @@ if len([line for line in lines if line.startswith("selected\t")]) != len(rows):
     raise AssertionError("provider report omitted a selected contract row")
 PY
 
+# New providers must not evade the old enumerated conflict list. Include
+# both an indexed competing source under another basename and a broken
+# same-name recipe that did not generate a feed index.
+mkdir -p "$openwrt/feeds/another/renamed-smartdns" "$openwrt/feeds/xiaorouji/smartdns"
+printf 'PKG_NAME:=smartdns\n' > "$openwrt/feeds/xiaorouji/smartdns/Makefile"
+printf 'define Package/smartdns\nendef\n' > "$openwrt/feeds/another/renamed-smartdns/Makefile"
+cat > "$openwrt/feeds/another.index" <<'META'
+Source-Makefile: feeds/another/renamed-smartdns/Makefile
+Package: smartdns
+META
+if bash "$repo_root/scripts/select-package-providers.sh" --check "$openwrt" "$tmpdir/new-conflicts.txt"; then
+  echo "provider check accepted an unknown duplicate" >&2
+  exit 1
+fi
+bash "$repo_root/scripts/select-package-providers.sh" "$openwrt" "$tmpdir/dynamic-removal.txt"
+grep -Fq $'removed\tfeeds/xiaorouji/smartdns' "$tmpdir/dynamic-removal.txt"
+grep -Fq $'removed\tfeeds/another/renamed-smartdns' "$tmpdir/dynamic-removal.txt"
+[ ! -e "$openwrt/feeds/xiaorouji/smartdns" ]
+[ ! -e "$openwrt/feeds/another/renamed-smartdns" ]
+mkdir -p "$openwrt/package/feeds/another"
+ln -s ../../../feeds/example/untouched "$openwrt/package/feeds/another/smartdns"
+if bash "$repo_root/scripts/select-package-providers.sh" --check "$openwrt" "$tmpdir/wrong-link.txt" > "$tmpdir/wrong-link.out" 2>&1; then
+  echo "provider check accepted incorrect installed link" >&2
+  exit 1
+fi
+grep -Fq 'installed provider mismatch' "$tmpdir/wrong-link.out"
+unlink "$openwrt/package/feeds/another/smartdns"
+mkdir -p "$openwrt/package/feeds/packages"
+ln -s ../../../feeds/packages/net/smartdns "$openwrt/package/feeds/packages/smartdns"
+bash "$repo_root/scripts/select-package-providers.sh" --check "$openwrt" "$tmpdir/right-link.txt"
+
 # A selected recipe with a vanished unconditional include must fail early.
 recipe="$openwrt/feeds/packages/net/smartdns/Makefile"
 cat >> "$recipe" <<'MAKE'
