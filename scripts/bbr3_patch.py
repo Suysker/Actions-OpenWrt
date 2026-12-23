@@ -30,12 +30,43 @@ _DISCONNECT_HUNK = re.compile(
 )
 
 
+# Stable changed both adjacent RTO implementations. The ECN helper is an
+# independent file-scope definition: place it before tcp_reqsk_timeout(),
+# retaining that full signature, the opening brace, and the preceding boundary.
+# Match the complete provider addition; never move or rewrite kernel code.
+_ECN_HUNK = re.compile(
+    rb"(?m)^@@ -(\d+),6 \+(\d+),15 @@( static inline u32 __tcp_set_rto[^\n]*\n)"
+    rb" \treturn usecs_to_jiffies\(\(tp->srtt_us >> 3\) \+ tp->rttvar_us\);\n"
+    rb"( }\n \n"
+    rb"\+static inline void tcp_set_ecn_low_from_dst\(struct sock \*sk,\n"
+    rb"\+[\t ]+const struct dst_entry \*dst\)\n\+\{\n"
+    rb"\+\tstruct tcp_sock \*tp = tcp_sk\(sk\);\n\+\n"
+    rb"\+\tif \(dst_feature\(dst, RTAX_FEATURE_ECN_LOW\)\)\n"
+    rb"\+\t\ttp->ecn_flags \|= TCP_ECN_LOW;\n\+}\n\+\n"
+    rb" static inline unsigned long tcp_reqsk_timeout\(struct request_sock \*req\)\n \{\n)"
+    rb" \tu64 timeout = \(u64\)req->timeout << req->num_timeout;\n"
+)
+
+
+def _rebase_ecn_context(payload: bytes) -> bytes:
+    def replace(match: re.Match[bytes]) -> bytes:
+        header = f"@@ -{int(match[1]) + 1},4 +{int(match[2]) + 1},13 @@".encode("ascii")
+        return header + match[3] + match[4]
+
+    parts = re.split(rb"(?m)(?=^--- (?:[ab]/|/dev/null$))", payload)
+    return b"".join(
+        _ECN_HUNK.sub(replace, part)
+        if part.startswith(b"--- a/include/net/tcp.h\n+++ b/include/net/tcp.h\n")
+        else part for part in parts
+    )
+
+
 def adapt_bbr_patch(payload: bytes) -> bytes:
     def disconnect(match: re.Match[bytes]) -> bytes:
         header = f"@@ -{int(match[2])},3 +{int(match[3])},4 @@ ".encode("ascii")
         return match[1] + header + match[4] + match[5] + match[7] + match[6]
 
-    return _DISCONNECT_HUNK.sub(disconnect, rebase_timer_context(payload))
+    return _rebase_ecn_context(_DISCONNECT_HUNK.sub(disconnect, rebase_timer_context(payload)))
 
 
 def rebase_timer_context(payload: bytes) -> bytes:
