@@ -33,6 +33,34 @@ mkdir -p "$(dirname "$report")"
   echo "openwrt_root=$openwrt_root"
 } > "$report"
 
+# Verify mandatory, literal build includes before fetching/compiling packages.
+# Do not evaluate Make expressions or conditional/optional include branches:
+# GNU make and the Kconfig dependency closure remain authoritative for those.
+check_required_includes() {
+  local makefile="$1" dependency
+  while IFS= read -r dependency; do
+    if [ ! -f "$openwrt_root/$dependency" ]; then
+      echo "::error::Required build include missing: ${makefile#"$openwrt_root"/} -> $dependency" >&2
+      return 1
+    fi
+  done < <(awk '
+    /^[[:space:]]*#/ { next }
+    /^ *if(eq|neq|def|ndef)([[:space:]]|$)/ { depth++; next }
+    /^ *endif([[:space:]]|$)/ { depth--; next }
+    /^ *define([[:space:]]|$)/ { definition++; next }
+    /^ *endef([[:space:]]|$)/ { definition--; next }
+    depth == 0 && definition == 0 && /^ *include[[:space:]]+/ {
+      for (i = 2; i <= NF && $i !~ /^#/; i++) {
+        if ($i ~ /^\$\(TOPDIR\)\/[A-Za-z0-9_.+/-]+$/) {
+          sub(/^\$\(TOPDIR\)\//, "", $i); print $i
+        } else if ($i ~ /^\$\(INCLUDE_DIR\)\/[A-Za-z0-9_.+/-]+$/) {
+          sub(/^\$\(INCLUDE_DIR\)/, "include", $i); print $i
+        }
+      }
+    }
+  ' "$makefile")
+}
+
 declare -A removed=()
 declare -A components=()
 while IFS=$'\t' read -r component package expected_makefile conflicts extra; do
@@ -71,6 +99,7 @@ while IFS=$'\t' read -r component package expected_makefile conflicts extra; do
     exit 1
   fi
 
+  check_required_includes "$expected"
   printf 'selected\t%s\t%s\t%s\n' "$component" "$package" "$expected_makefile" >> "$report"
   [ "$conflicts" = "-" ] && continue
 
@@ -112,5 +141,32 @@ while IFS=$'\t' read -r component package expected_makefile conflicts extra; do
     fi
   done
 done < "$contract"
+
+# Once defconfig and OpenWrt metadata exist, also inspect the literal
+# mandatory includes of the resolved package closure (including modules).
+# Consume the existing buildroot index rather than inventing dependencies.
+if [ "$mode" = check ] && [ -f "$openwrt_root/.config" ] && \
+     [ -f "$openwrt_root/tmp/.packageinfo" ]; then
+  while IFS= read -r source; do
+    [[ "$source" =~ ^package/[A-Za-z0-9_.+/-]+/Makefile$ ]] || continue
+    [ -f "$openwrt_root/$source" ] || {
+      echo "::error::Selected package recipe missing: $source" >&2
+      exit 1
+    }
+    check_required_includes "$openwrt_root/$source"
+  done < <(awk '
+    NR == FNR {
+      if ($0 ~ /^CONFIG_PACKAGE_.*=[ym]$/) {
+        name = $0; sub(/^CONFIG_PACKAGE_/, "", name); sub(/=[ym]$/, "", name)
+        selected[name] = 1
+      }
+      next
+    }
+    /^Source-Makefile: / { source = $2; next }
+    /^Package: / && ($2 in selected) && source != "" && !seen[source]++ {
+      print source
+    }
+  ' "$openwrt_root/.config" "$openwrt_root/tmp/.packageinfo")
+fi
 
 echo "Package provider selection passed. Report: $report"

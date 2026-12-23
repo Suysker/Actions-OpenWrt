@@ -12,6 +12,7 @@ mkdir -p "$lock_dir/bbr3/6.12" \
   "$openwrt/target/linux/generic/backport-6.12" \
   "$openwrt/target/linux/generic/hack-6.12" \
   "$openwrt/feeds/passwall/luci-app-passwall/root/usr/share/passwall" \
+  "$openwrt/feeds/packages/net/smartdns" \
   "$openwrt/feeds/kenzo/luci-app-adguardhome/root/etc/init.d" \
   "$openwrt/package/network/config/firewall/files" \
   "$openwrt/package/network/services/dnsmasq/files" \
@@ -167,6 +168,7 @@ PY
 git -C "$openwrt" init -q
 git -C "$openwrt/feeds/passwall" init -q
 git -C "$openwrt/feeds/kenzo" init -q
+git -C "$openwrt/feeds/packages" init -q
 printf 'KERNEL_PATCHVER:=6.12\n' > "$openwrt/target/linux/rockchip/Makefile"
 cat > "$openwrt/package/libs/libsepol/Makefile" <<'EOF'
 include $(TOPDIR)/rules.mk
@@ -646,7 +648,7 @@ if grep -Fq 'redirect_local' "$adguard_init"; then
 fi
 grep -Eq '^applied_feed_kenzo=adguardhome-dns-redirect-dualstack\.patch sha256:[0-9a-f]{64}$' \
   "$report"
-smartdns_bind_patch="$openwrt/feeds/kenzo/smartdns/patches/100-deduplicate-loopback-bind.patch"
+smartdns_bind_patch="$openwrt/feeds/packages/net/smartdns/patches/100-deduplicate-loopback-bind.patch"
 [ -f "$smartdns_bind_patch" ]
 grep -Fqx $'+\tif [ -n "$devices" ]; then' "$smartdns_bind_patch"
 grep -Fqx $'+\t\tcase " $devices " in' "$smartdns_bind_patch"
@@ -669,7 +671,7 @@ if grep -Fq '[ ! -z "$devices" ] && devices="$devices lo"' "$smartdns_init"; the
   echo "SmartDNS package patch retained the duplicate loopback append" >&2
   exit 1
 fi
-grep -Eq '^applied_feed_kenzo=smartdns-loopback-bind-deduplicate\.patch sha256:[0-9a-f]{64}$' \
+grep -Eq '^applied_feed_packages=smartdns-loopback-bind-deduplicate\.patch sha256:[0-9a-f]{64}$' \
   "$report"
 grep -Fxq $'\t$(MAKE) -C $(PKG_BUILD_DIR) $(TARGET_CONFIGURE_OPTS) CC="$(TARGET_CC)" CFLAGS="$(TARGET_CFLAGS) -Wall" LDFLAGS="$(TARGET_LDFLAGS)"' \
   "$openwrt/feeds/small/tcping/Makefile"
@@ -762,7 +764,7 @@ grep -Eq '^present_feed_passwall=dnsmasq-addnmount-lifecycle\.patch sha256:[0-9a
   "$second_report"
 grep -Eq '^present_feed_kenzo=adguardhome-dns-redirect-dualstack\.patch sha256:[0-9a-f]{64}$' \
   "$second_report"
-grep -Eq '^present_feed_kenzo=smartdns-loopback-bind-deduplicate\.patch sha256:[0-9a-f]{64}$' \
+grep -Eq '^present_feed_packages=smartdns-loopback-bind-deduplicate\.patch sha256:[0-9a-f]{64}$' \
   "$second_report"
 grep -qx 'bbrv3_module_version_status=compatibility-present' "$second_report"
 
