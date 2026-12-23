@@ -129,6 +129,8 @@ apply_series feed_passwall "$repo_root/patchsets/feeds/passwall" \
   "$openwrt_dir/feeds/passwall"
 apply_series feed_kenzo "$repo_root/patchsets/feeds/kenzo" \
   "$openwrt_dir/feeds/kenzo"
+apply_series feed_packages "$repo_root/patchsets/feeds/packages" \
+  "$openwrt_dir/feeds/packages"
 
 netsupport="$openwrt_dir/package/kernel/linux/modules/netsupport.mk"
 grep -Fq 'define KernelPackage/tcp-bbr' "$netsupport"
