@@ -107,6 +107,7 @@ import re
 import sys
 
 import source_lock
+import uhttpd_security
 from profile_model import (
     load_forbidden,
     load_required,
@@ -206,6 +207,7 @@ if toolchain.get("external_prebuilt") is not False:
 inputs = provenance.get("build_inputs", {})
 if not isinstance(inputs, dict):
     raise SystemExit("::error::Build provenance inputs are invalid")
+uhttpd_security.verify_packages(manifest.read_text(), inputs.get("uhttpd"))
 overrides = inputs.get("artifact_overrides", {})
 if not isinstance(overrides, dict):
     raise SystemExit("::error::Artifact override evidence is invalid")

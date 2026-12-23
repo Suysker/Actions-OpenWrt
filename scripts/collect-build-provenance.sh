@@ -161,13 +161,14 @@ PYTHONPATH="$repo_root/scripts" python3 - \
   "$locked_kernel_version" "$locked_kernel_source_sha256" \
   "${toolchain_gcc#"$openwrt"/}" "$gcc_version" "$gcc_banner" \
   "$artifact_report" "$patch_report" "$runner_report" "$module_records" \
-  "$output/build-provenance.json" <<'PY'
+  "$output/build-provenance.json" "$openwrt/package/network/services/uhttpd/Makefile" <<'PY'
 import datetime as dt
 import json
 import pathlib
 import sys
 
 import source_lock
+import uhttpd_security
 
 (
     profile,
@@ -185,6 +186,7 @@ import source_lock
     runner_path,
     modules_path,
     output_path,
+    uhttpd_recipe,
 ) = sys.argv[1:]
 
 
@@ -261,6 +263,7 @@ report = {
         "source_sha256": kernel_source_sha256,
     },
     "build_inputs": {
+        "uhttpd": uhttpd_security.prove_source(pathlib.Path(uhttpd_recipe)),
         "artifact_overrides": artifact_overrides,
         "patches": patches,
         "runner": runner,
