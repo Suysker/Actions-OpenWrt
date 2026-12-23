@@ -2,6 +2,8 @@
 """Check the bounded timer-context rebase without altering TCP changes."""
 
 import pathlib
+import subprocess
+import tempfile
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
@@ -53,4 +55,43 @@ for field in (
     disconnect.replace(b"Clean up fastopen", b"More than fastopen"),
 ):
     assert adapt_bbr_patch(field) == field
+# The provider adds one file-scope ECN helper, independent of adjacent RTO
+# calculations. Test both layouts and require all added C source bytes to match.
+header = b"--- a/include/net/tcp.h\n+++ b/include/net/tcp.h\n"
+old_left = b"\treturn usecs_to_jiffies((tp->srtt_us >> 3) + tp->rttvar_us);\n"
+old_right = b"\tu64 timeout = (u64)req->timeout << req->num_timeout;\n"
+sig = b"static inline unsigned long tcp_reqsk_timeout(struct request_sock *req)\n"
+helper = (
+    b"static inline void tcp_set_ecn_low_from_dst(struct sock *sk,\n"
+    b"\t\t\t\t\t    const struct dst_entry *dst)\n{\n"
+    b"\tstruct tcp_sock *tp = tcp_sk(sk);\n\n"
+    b"\tif (dst_feature(dst, RTAX_FEATURE_ECN_LOW))\n"
+    b"\t\ttp->ecn_flags |= TCP_ECN_LOW;\n}\n\n"
+)
+ecn = (header + b"@@ -838,6 +839,15 @@ static inline u32 __tcp_set_rto(const st\n"
+       + b" " + old_left + b" }\n \n"
+       + b"".join(b"+" + line for line in helper.splitlines(keepends=True))
+       + b" " + sig + b" {\n " + old_right)
+fixed = adapt_bbr_patch(ecn)
+assert fixed != ecn and adapt_bbr_patch(fixed) == fixed
+for changed in (ecn.replace(b"include/net/tcp.h", b"include/net/other.h"),
+                ecn.replace(b"tp->ecn_flags |=", b"tp->ecn_flags &="),
+                ecn.replace(old_left, b"\treturn 1;\n")):
+    assert adapt_bbr_patch(changed) == changed
+# Multiple file headers: changing a similarly named hunk in a later file is forbidden.
+other = ecn.replace(b"include/net/tcp.h", b"include/net/other.h")
+assert adapt_bbr_patch(ecn + other) == fixed + other
+with tempfile.TemporaryDirectory() as temp:
+    root = pathlib.Path(temp)
+    target = root / "include/net/tcp.h"
+    target.parent.mkdir(parents=True)
+    for left, right in ((old_left, old_right),
+                        (b"\treturn max(rto, 1U);\n}\n\n"
+                         b"static inline unsigned long tcp_reqsk_timeout_sk(void)\n{\n"
+                         b"\treturn timeout;\n", b"\treturn tcp_reqsk_timeout_sk();\n")):
+        source = b"static int preceding(void)\n{\n" + left + b"}\n\n" + sig + b"{\n" + right + b"}\n"
+        target.write_bytes(source)
+        subprocess.run(["git", "apply", "--check", "-"], input=fixed, cwd=root, check=True)
+        subprocess.run(["git", "apply", "-"], input=fixed, cwd=root, check=True)
+        assert target.read_bytes() == source.replace(sig, helper + sig)
 print("BBRv3 bounded patch context tests passed.")
