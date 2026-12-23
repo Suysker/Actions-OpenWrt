@@ -61,6 +61,16 @@ check_required_includes() {
   ' "$makefile")
 }
 
+# OpenWrt chooses both package names and source directory basenames from feed
+# indexes. Discover competing actual recipes before re-indexing instead of
+# relying on a list of previously seen repositories.
+inventory="$(python3 "$repo_root/scripts/provider_inventory.py" conflicts "$openwrt_root" "$contract")"
+declare -A discovered=()
+while IFS=$'\t' read -r component relative; do
+  [ -n "$component" ] || continue
+  discovered[$component]="${discovered[$component]:+${discovered[$component]},}$relative"
+done <<< "$inventory"
+
 declare -A removed=()
 declare -A components=()
 while IFS=$'\t' read -r component package expected_makefile conflicts extra; do
@@ -101,7 +111,9 @@ while IFS=$'\t' read -r component package expected_makefile conflicts extra; do
 
   check_required_includes "$expected"
   printf 'selected\t%s\t%s\t%s\n' "$component" "$package" "$expected_makefile" >> "$report"
-  [ "$conflicts" = "-" ] && continue
+  [ "$conflicts" != "-" ] || conflicts=""
+  conflicts="${conflicts}${discovered[$component]:+,}${discovered[$component]:-}"
+  [ -n "$conflicts" ] || continue
 
   IFS=',' read -r -a paths <<< "$conflicts"
   for relative in "${paths[@]}"; do
@@ -141,6 +153,11 @@ while IFS=$'\t' read -r component package expected_makefile conflicts extra; do
     fi
   done
 done < "$contract"
+
+# Verify the actual native install symlinks as well as the available recipes.
+if [ "$mode" = check ]; then
+  python3 "$repo_root/scripts/provider_inventory.py" installed "$openwrt_root" "$contract" >> "$report"
+fi
 
 # Once defconfig and OpenWrt metadata exist, also inspect the literal
 # mandatory includes of the resolved package closure (including modules).
