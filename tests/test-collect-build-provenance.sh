@@ -15,7 +15,41 @@ mkdir -p \
   "$openwrt/staging_dir/toolchain-fixture/bin" \
   "$lock_dir/bbr3/6.12"
 
-printf 'fixture-package 1\n' > "$target/fixture.manifest"
+mkdir -p "$openwrt/package/network/services/uhttpd"
+cat > "$openwrt/package/network/services/uhttpd/Makefile" <<'EOF'
+PKG_RELEASE:=2
+PKG_SOURCE_DATE:=2026-11-05
+PKG_SOURCE_VERSION:=93b05e0b65d91c23c5aa8fdde378df1f174ec71d
+EOF
+# A future, differently named snapshot must actually contain the fixed commit.
+PYTHONPATH="$repo_root/scripts" python3 - "$openwrt/package/network/services/uhttpd/Makefile" <<'RECIPE'
+import pathlib, sys
+from unittest.mock import patch
+import uhttpd_security as u
+ref = pathlib.Path(sys.argv[1])
+source = ref.read_text()
+next_revision = "1" * 40
+ref.write_text(source.replace(u.FIX, next_revision).replace("2026-11-05", "2026-12-01"))
+try:
+    with patch.object(u, "api_json", return_value={"status": "ahead", "merge_base_commit": {"sha": u.FIX}}) as compare:
+        proof = u.prove_source(ref)
+        assert proof["source"] == next_revision and compare.call_count == 1
+    for result in ({"status": "diverged", "merge_base_commit": {"sha": u.FIX}},
+                   {"status": "ahead", "merge_base_commit": {"sha": "0" * 40}}):
+        with patch.object(u, "api_json", return_value=result):
+            try: u.prove_source(ref)
+            except ValueError: pass
+            else: raise AssertionError("unproven uhttpd ancestry accepted")
+finally:
+    ref.write_text(source)
+with patch.object(u, "api_json", side_effect=AssertionError("unnecessary network call")):
+    assert u.prove_source(ref)["source"] == u.FIX
+RECIPE
+cat > "$target/fixture.manifest" <<'EOF'
+fixture-package 1
+uhttpd - 2026-11-05-93b05e0b-2
+uhttpd-mod-ubus - 2026-11-05-93b05e0b-2
+EOF
 cat > "$openwrt/.config" <<'EOF'
 CONFIG_TARGET_OPTIMIZATION="-O2"
 # CONFIG_TESTING_KERNEL is not set
@@ -183,6 +217,26 @@ printf 'PROFILE_NAME=fixture\n' > "$profiles/fixture/profile.env"
 PROFILE_ROOT_OVERRIDE="$profiles" \
   bash "$repo_root/scripts/verify-firmware-artifacts.sh" \
   fixture "$output" "$lock_dir/source-lock.json"
+
+# Recalculate checksums to prove old/mixed/absent packages fail the security
+# gate specifically (rather than being rejected by the generic file hash gate).
+cp "$output/fixture.manifest" "$temporary/good.manifest"
+cp "$output/SHA256SUMS" "$temporary/good.sums"
+for bad in old mixed missing duplicate; do
+  case "$bad" in
+    old) sed 's/2026-11-05-93b05e0b-2/2025-10-03-ebb92e6b-1/g' ;;
+    mixed) sed '/^uhttpd-mod-ubus /s/93b05e0b/ebb92e6b/' ;;
+    missing) grep -v '^uhttpd-mod-ubus ' ;;
+    duplicate) sed '/^uhttpd /p' ;;
+  esac < "$temporary/good.manifest" > "$output/fixture.manifest"
+  (cd "$output"; grep -v '  fixture.manifest$' "$temporary/good.sums"; sha256sum fixture.manifest) > "$output/SHA256SUMS"
+  if PROFILE_ROOT_OVERRIDE="$profiles" bash "$repo_root/scripts/verify-firmware-artifacts.sh" fixture "$output" "$lock_dir/source-lock.json" > "$temporary/gate.log" 2>&1; then
+    echo "uhttpd gate incorrectly accepted $bad" >&2; exit 1
+  fi
+  grep -q 'ValueError: .*uhttpd' "$temporary/gate.log"
+done
+cp "$temporary/good.manifest" "$output/fixture.manifest"
+cp "$temporary/good.sums" "$output/SHA256SUMS"
 
 release="$temporary/release"
 PROFILE_ROOT_OVERRIDE="$profiles" \
