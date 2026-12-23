@@ -75,6 +75,54 @@ if len([line for line in lines if line.startswith("selected\t")]) != len(rows):
     raise AssertionError("provider report omitted a selected contract row")
 PY
 
+# A selected recipe with a vanished unconditional include must fail early.
+recipe="$openwrt/feeds/packages/net/smartdns/Makefile"
+cat >> "$recipe" <<'MAKE'
+include $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk
+MAKE
+if bash "$repo_root/scripts/select-package-providers.sh" --check \
+  "$openwrt" "$tmpdir/missing-include-report.txt" > "$tmpdir/missing-include.out" 2>&1; then
+  echo "provider check accepted missing mandatory recipe include" >&2
+  exit 1
+fi
+grep -Fq 'Required build include missing: feeds/packages/net/smartdns/Makefile -> feeds/packages/lang/rust/rust-package.mk' "$tmpdir/missing-include.out"
+mkdir -p "$openwrt/feeds/packages/lang/rust" "$openwrt/include"
+touch "$openwrt/feeds/packages/lang/rust/rust-package.mk" "$openwrt/include/package.mk"
+cat >> "$recipe" <<'MAKE'
+include $(INCLUDE_DIR)/package.mk # trailing comment
+-include $(TOPDIR)/optional.mk
+ifdef CONFIG_PACKAGE_smartdns-ui
+  include $(TOPDIR)/conditional.mk
+else
+  include $(TOPDIR)/alternative.mk
+endif
+define Package/test
+  include $(TOPDIR)/deferred.mk
+endef
+MAKE
+bash "$repo_root/scripts/select-package-providers.sh" --check "$openwrt" "$tmpdir/includes-report.txt"
+
+# Check selected dependencies discovered from the native buildroot index.
+mkdir -p "$openwrt/tmp" "$openwrt/package/network/selected" "$openwrt/package/network/unselected"
+printf 'CONFIG_PACKAGE_dependency=m\n' > "$openwrt/.config"
+cat > "$openwrt/tmp/.packageinfo" <<'META'
+Source-Makefile: package/network/selected/Makefile
+Package: dependency
+Package: another-dependency
+Source-Makefile: package/network/unselected/Makefile
+Package: inactive
+META
+echo 'include $(TOPDIR)/missing-dependency.mk' > "$openwrt/package/network/selected/Makefile"
+echo 'include $(TOPDIR)/unused.mk' > "$openwrt/package/network/unselected/Makefile"
+if bash "$repo_root/scripts/select-package-providers.sh" --check \
+  "$openwrt" "$tmpdir/missing-dependency-report.txt" > "$tmpdir/missing-dependency.out" 2>&1; then
+  echo "provider check ignored a selected dependency missing include" >&2
+  exit 1
+fi
+grep -Fq 'Required build include missing: package/network/selected/Makefile -> missing-dependency.mk' "$tmpdir/missing-dependency.out"
+touch "$openwrt/missing-dependency.mk"
+bash "$repo_root/scripts/select-package-providers.sh" --check "$openwrt" "$tmpdir/dependency-report.txt"
+
 mkdir -p "$openwrt/feeds/packages/net/adguardhome"
 printf 'conflicting-provider\n' \
   > "$openwrt/feeds/packages/net/adguardhome/Makefile"
