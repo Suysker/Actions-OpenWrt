@@ -547,6 +547,27 @@ grep -Fqx $'\tconfig_list_foreach "$cfg" "addnmount" append_addnmount' \
   "$openwrt/package/network/services/dnsmasq/files/dnsmasq.init"
 grep -Eq '^applied_common=dnsmasq-addnmount-jail\.patch sha256:[0-9a-f]{64}$' \
   "$report"
+# Exercise the package patch installed by the common layer. The kernel header
+# must supply the missing libc symbol, never override one already provided.
+f2fs_fixture="$tmpdir/f2fs-mman"
+mkdir -p "$f2fs_fixture/tools/f2fs_io" "$f2fs_fixture/inc/sys" "$f2fs_fixture/inc/linux"
+cat > "$f2fs_fixture/tools/f2fs_io/f2fs_io.c" <<'SRC'
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/sendfile.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+_Static_assert(MADV_POPULATE_READ == EXPECTED, "wrong advice provider");
+SRC
+for h in stdlib.h string.h sys/{mman,sendfile,stat,types}.h; do touch "$f2fs_fixture/inc/$h"; done
+patch -s -d "$f2fs_fixture" --fuzz=0 -p1 < \
+  "$openwrt/package/utils/f2fs-tools/patches/102-f2fs_io-include-linux-mman.patch"
+echo '#define MADV_POPULATE_READ 701' > "$f2fs_fixture/inc/linux/mman.h"
+cc -nostdinc -I"$f2fs_fixture/inc" -DEXPECTED=701 -fsyntax-only "$f2fs_fixture/tools/f2fs_io/f2fs_io.c"
+echo '#define MADV_POPULATE_READ 702' > "$f2fs_fixture/inc/sys/mman.h"
+echo '#error kernel header not needed' > "$f2fs_fixture/inc/linux/mman.h"
+cc -nostdinc -I"$f2fs_fixture/inc" -DEXPECTED=702 -fsyntax-only "$f2fs_fixture/tools/f2fs_io/f2fs_io.c"
 # Exercise the generated launch arguments, including values that must remain a
 # single argument after upstream's switch to positional-parameter construction.
 PASSWALL_APP="$openwrt/feeds/passwall/luci-app-passwall/root/usr/share/passwall/app.sh" \

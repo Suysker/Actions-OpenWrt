@@ -1,0 +1,17 @@
+diff --git a/package/utils/f2fs-tools/patches/102-f2fs_io-include-linux-mman.patch b/package/utils/f2fs-tools/patches/102-f2fs_io-include-linux-mman.patch
+new file mode 100644
+--- /dev/null
++++ b/package/utils/f2fs-tools/patches/102-f2fs_io-include-linux-mman.patch
+@@ -0,0 +1,12 @@
++--- a/tools/f2fs_io/f2fs_io.c
+++++ b/tools/f2fs_io/f2fs_io.c
++@@ -32,6 +32,9 @@
++ #include <stdlib.h>
++ #include <string.h>
++ #include <sys/mman.h>
+++#ifndef MADV_POPULATE_READ
+++#include <linux/mman.h>
+++#endif
++ #include <sys/sendfile.h>
++ #include <sys/stat.h>
++ #include <sys/types.h>
