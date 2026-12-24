@@ -39,7 +39,7 @@
 - 使用 firewall3/iptables，不引入 firewall4/nftables 平行栈。
   `kmod-ipt-offload → kmod-nf-flow → kmod-nft-core` 是当前上游的软件卸载依赖链：共享 `nf_tables.ko` 内核基础设施不代表使用 nftables 管理防火墙。允许这一个公共 core，继续禁止 firewall4、所有 nftables 用户态变体和 nft 专用功能模块；不删除真实模块依赖来满足旧黑名单。
 - `CONFIG_GCC_USE_VERSION_15=y` 是明确的工具链代际合同。
-- common 只声明本地与自动 resolver 的 testing 回退值；手动 workflow 显式选择 stable/testing（默认 stable），且不永久写死 Linux point release。
+- common 保存可渲染的通道符号；手动、自动及本地默认用同一 latest 策略，按设备选择并写回真实通道，不固定系列或 point release。
 - BBRv3 是内核能力，运行时名称保持 `bbr`，package 名保持 Lean 的 `kmod-tcp-bbr`。
 - GitHub 官方 Actions 使用 `actions/*@main`，每次运行直接使用其最新默认分支。
 - HAProxy LTS、AdGuardHome stable、GeoIP、Geosite、feeds、BBRv3 port 都按“每轮解析最新、轮内冻结”处理。
@@ -53,7 +53,7 @@
 | Lean master、iptables/firewall3、GCC15 | 已实现 | 保持 |
 | 精简 package 闭包、provider、source lock、provenance | 已实现 | 保持 |
 | 双平台构建、固件验收、Release 回下载复验 | Linux 6.12 已通过 | Linux 6.18 迁移后重新完整通过 |
-| BBR + `fq` + FW3 出厂默认 | 内核门禁已在历史构建验证；FW3 接管逻辑由行为测试验证 | 选中 BBRv3 port 时必须 clean-apply 并保留 module version 3；否则验证原生 BBR 和内核匹配 |
+| BBR + `fq` + FW3 出厂默认 | 历史双目标产物和 FW3 行为测试有证据 | 新构建须 clean-apply 并保留 BBRv3 ELF version 3 |
 | R4S target、IRQ、OPP、zram、r8168、ARM crypto | 配置与源码语义已实现 | 保留 Lean 原生 steering |
 | N5105 VirtIO、igc、4 queues、irqbalance | 配置与源码语义已实现 | 保持 `x86-64-v2` + Tremont tune；固件不配置 PVE host |
 | Linux 6.18 | selected-kernel/schema 5、本地 fixture 已实现 | 同一 source lock 下完成双平台 CI/Release 验收 |
@@ -99,7 +99,7 @@ R4S、内核和工具链的逐项取舍如下。“原生纳入”表示优化�
 | ALL_KMODS/ALL_NONSHARED | 排除 | 与只构建当前功能闭包的目标直接冲突 |
 | DRM/Panfrost、iGPU、音频 | 排除 | 两个平台都是无显示路由器/虚拟路由器 |
 | zram | 仅 R4S 纳入 | 512 MiB LZ4、低 swappiness，作为 OOM 保险；固定内存的 N5105 guest 不启用 |
-| BBR | common 纳入 | 有可信 port 时构建 BBRv3 并验证 ELF version `3`；无 port 时保留选定内核的 BBR，包名、模块和运行名不变 |
+| BBR | common 纳入 | 新生产固件须保留 BBRv3，验证 ELF version `3`、`bbr` 与相应内核匹配 |
 | software flow offload | common 纳入 | 由 firewall/UCI 唯一管理；hardware flow offload 出厂关闭 |
 | SFE/shortcut-fe/natflow | 排除 | 不和 iptables fullcone、PassWall、Lean software flow offload 叠加多条 fast path |
 | firewall4/nftables | 排除 | 与冻结的 firewall3/iptables 产品合同冲突 |
@@ -162,8 +162,8 @@ N5105 profile 的设备合同是运行在 PVE 中的专用 OpenWrt guest，而�
 | 设备环境与目标 | 对应层的 `profile.env` |
 | rootfs 默认 | 对应层的 `files/` |
 | 锁定上游源码语义 | 对应层的 `semantics.json` |
-| 手动 kernel channel 选择 | workflow_dispatch 的 `kernel_channel`（stable/testing，默认 stable） |
-| 本地/自动 resolver 回退 channel | `profiles/common/config.seed` 中的 `CONFIG_TESTING_KERNEL` |
+| 内核选择策略 | workflow、定时监控与本地 resolver 默认 latest；手动可指定 stable/testing |
+| 原生候选通道 | 锁定的 Lean target Makefile；按系列数值降序，同值 stable 优先 |
 | 当轮最终 kernel channel | `source-lock.json` 各 profile 的 `kernel_channel` |
 | 自定义 feeds | `feeds.custom.conf` |
 | package provider | `profiles/common/providers.tsv` |
@@ -204,7 +204,8 @@ patchsets/
     bbr3-module-version.patch     # module stripping 的窄兼容补丁
   common/series                   # 仓库 common patch 顺序
   feeds/passwall/series           # PassWall feed-local patch 顺序
-  feeds/kenzo/series              # AdGuardHome/SmartDNS feed-local patch 顺序
+  feeds/kenzo/series              # AdGuardHome feed-local patch 顺序
+  feeds/packages/series           # SmartDNS 服务端补丁顺序
   r4s/series                      # R4S patch 顺序
   x86-n5105-pve/series            # N5105 patch 顺序
 
@@ -288,8 +289,9 @@ daily OpenWrt Upstream Update Monitor or manual OpenWrt Firmware Build & Release
 - shell 只编排进程与文件，JSON/schema 解释由 Python 模块拥有。
 - `source_lock.py`、`profile_contract.py` 和 patch applicator 不再分别用正则解释 `KERNEL_PATCHVER`；它们只消费 `kernel_selection.py` 的统一结果。
 - BBRv3 resolver 与 clean-apply checker 不再分别解析 patch 路径；它们只消费 `kernel_patch.py` 的同一规范化 touched-path 集合。
-- BBRv3 provider 的 TCP timer app-limited hunk 若仍以旧 `icsk_timeout(icsk)` 为前置上下文，`bbr3_patch.py` 在解析/物化边界仅移除这一无关上下文行，保留全部功能变更及两行前置、三行后置上下文。原因是 Linux stable 提交 `d87f96c0d779` 将 helper 改名为 `tcp_timeout_expires(sk)`。source-lock 同时保存变更前 `origin_sha256` 与冻结产物 `sha256`；下载先验证原始哈希，再重放适配并验证最终哈希，checker 与 build 均只消费冻结产物，仍执行严格 clean-apply。上游已刷新时原字节透传；待 provider 不再携带旧 hunk 后删除该窄适配，不扩展为通用 fuzz 或内核回退。
+- BBRv3 解析与物化先校验上游原件，再校验严格限定的派生补丁和哈希；checker 与 build 消费同一份冻结输入。不对旧 timer hunk 或历史锁叠加补救，复现历史产物应使用锁记录的 repository commit。当前 6.18 provider 的 ECN helper 仅调整不相干的相邻上下文以保留严格应用，不改超时或拥塞控制算法。
 - Linux 6.12.122 在 `tcp_disconnect()` 新增 `rcv_collapse_credit` 清零，导致 CachyOS 旧 BBRv3 hunk 不能严格应用。相同的物化边界仅对精确匹配的旧 hunk 重新定位 `fast_ack_mode = 0` 到相邻、互不依赖的字段清零之间；保留上游新增清零和其余 BBRv3 语义。保留原始与物化哈希、严格应用和发布门禁；上游刷新后原样透传。
+- Linux 6.18.71 / 7.3.11 的 `tcp_ca_openreq_child` 在声明与路由查找间新增拥塞控制初始化。仅重新锚定两份上游补丁完全相同的 ECN 调用，保留该初始化在前、调用在后、原路由查找不变；不启用 fuzz，其他上下文不匹配仍拒绝。
 - `apply-profile-patches.sh` 把 source-lock 中已经解析完成的 `kernel_series` 传给源码兼容执行器；兼容规则不得重新读取 target Makefile、猜测版本或维护第二份 series 映射。
 - `render-profile.sh`、`check-profile-contract.sh`、`resolve-source-lock.sh`、`assemble-release.sh` 和 `verify-release-assets.sh` 都是薄 CLI。
 - build、aggregate 和 release-download 三个边界复用 `verify-firmware-artifacts.sh`。
@@ -298,7 +300,7 @@ daily OpenWrt Upstream Update Monitor or manual OpenWrt Firmware Build & Release
 - `source_lock.py update-projection` 从当前 lock 生成兼容性投影，与上次已派发状态比较；首次启用时从最近正式 Release 初始化基线。投影包含内核 target/channel/series、Git 来源身份、受控 semver 兼容线、BBRv3 算法 commit 和 port 拓扑。只有投影变化属于重大更新；point release、普通 feed commit 与 Geo 数据 tag 漂移由周构建吸收。
 - Release 是长期产品存储，Actions artifact 只是同一 run 内 `prepare -> build -> aggregate` 的事务传输接口；回下载验证通过后由 builder 按 run 动态发现并删除，不维护 artifact 名单。
 
-PassWall 的 IPv6 ipt2socks 监听参数 `-B ::` 由上游提供；本地 `ipt2socks-workers.patch` 仅添加双工作线程参数 `-j 2`。上游部分吸收补丁时，应收敛本地差异，而不是跳过补丁失败检查；正向应用和完整已应用检查均不通过时仍终止构建。
+PassWall 的 ipt2socks 双栈监听由上游提供，不强制覆盖上游线程数。上游部分吸收补丁时，应收敛本地差异，而不是跳过补丁失败检查；正向应用和完整已应用检查均不通过时仍终止构建。
 
 ### 5.3 命名与风格
 
@@ -322,7 +324,7 @@ render-profile.sh bundle <profile> <output-directory>
 render-profile.sh env|config|required|forbidden <profile> [output]
 render-profile.sh files <profile> <output-directory>
 
-resolve-source-lock.sh resolve <profile-list> <output-json> [stable|testing]
+resolve-source-lock.sh resolve <profile-list> <output-json> [latest|stable|testing]
 resolve-source-lock.sh materialize <source-lock.json> <output-directory>
 resolve-source-lock.sh digest <source-lock.json>
 resolve-source-lock.sh compare <old-json> <new-json>
@@ -399,7 +401,7 @@ flowchart LR
 - `Loyalsoldier/geoip` 最新 `geoip.dat`
 - `Loyalsoldier/v2ray-rules-dat` 最新 `geosite.dat`
 - Lean 本轮 profile 所选 channel 对应的 target kernel
-- 与该 kernel series 匹配的最新受信任 BBRv3 port，或已确认无匹配 port 的原生 BBR 选择
+- 与该 kernel series 匹配且保持产品 BBRv3 合同的受信任 port
 
 resolver 随即把 commit、精确 URL 和 SHA256 写入同一个 schema 5 lock。两个 build job 只消费该 lock，不在构建中再次查询 `latest` 或 branch HEAD。
 
@@ -456,15 +458,15 @@ GitHub Actions 不写入 source lock。Action 在 workflow 开始时已由 GitHu
 
 selected kernel 只有一条带明确优先级的解析路径：
 
-1. 手动 workflow 的 `kernel_channel` 显式选择 `stable` 或 `testing`，默认 stable；本地调用省略参数时才沿用 common seed 的 testing 回退值。两个设备 seed 都不重复拥有该 symbol。
-2. resolver 通过 `kernel_selection.py` 将显式选择应用到两个渲染结果；非法值在解析前失败。
+1. 所有入口默认 `latest`，按目标分别比较 Lean 原生 stable 与可选 testing；显式指定的通道不替换。
+2. resolver 通过 `kernel_selection.py` 解析候选，按内核系列的数值降序排列，同版优先 stable；畸形元数据立即失败。
 3. resolver 从本轮锁定 Lean 的 `target/linux/<target>/Makefile` 分别读取 `KERNEL_PATCHVER` 或 `KERNEL_TESTING_PATCHVER`，再从 `include/kernel-<series>` 解析精确 version/hash，并把最终选择写入 source lock。
 4. build 不再重新猜测通道，而是依据 source lock 原子改写渲染后的 `CONFIG_TESTING_KERNEL`，再执行 defconfig。各 target 独立解析同一 channel 对应的 series；若 Lean 为两个 target 提供不同 series，source lock 分别记录并为每个 series 确定 BBR 实现。
 5. build 在最终 `.config`、target metadata、source lock 和 provenance 四处复核同一个 selection；产物 verifier 会再次按 lock 重建期望 seed，任何一处不同立即失败。
 
 2026-08-02 审计时，Lean `f9dcc54b24e3f7fc7e8cd6db05f9e545eff67486` 为 Rockchip/x86 同时提供 stable 6.12、testing 6.18，精确 testing version 为 6.18.38；Linux 6.18 已是 kernel.org longterm。它们是可行性证据而不是永久构建输入，后续仍由 Lean master 动态解析。即使 sbwml 已更新到更高的 6.18 point release，本项目也不越过 Lean target 独立改 kernel hash。
 
-testing channel 可按 target 前进到不同 series。缺少可信 BBRv3 port 只影响该 series 的 BBR 实现，按 §13 使用选定内核自带的 BBR；内核通道与版本不改。缺少必要 target patch、当前闭包不兼容或已选 port 校验失败时，整轮停止且不发布。
+没有可信 BBRv3 port 的候选在解析日志标明排除原因。`latest` 可转到下一原生候选；显式通道不转，所有候选均缺失则拒绝。已有 port 下载、严格应用、配置或成品不通过均阻止发布，不静默降级 BBR 或重试更旧固件。
 
 PPP TX scatter-gather 作为可选优化随选定 Lean 内核继承，不由本仓库回移，也不作为 stable/testing 的共同验收条件。此前 6.12 私有适配依赖 `direct_xmit`，在上游缺少前置能力时会阻断双平台构建；为避免扩展私有内核依赖链，已撤销该补齐要求。PPP/PPPoE 基础功能、独立的 PPPoE IPv4/IPv6 GRO/GSO 合同及 BBRv3 检查保持不变。
 
@@ -472,7 +474,7 @@ PPP TX scatter-gather 作为可选优化随选定 Lean 内核继承，不由本�
 
 当前实现已经完成以下收敛，不再保留旧路径：
 
-- common 唯一声明本地/自动 resolver 的 `CONFIG_TESTING_KERNEL=y` 回退值与 MPTCP/MPTCP IPv6 负选择；手动选择由 source lock 传递，两个设备 seed 不重复拥有 kernel channel。
+- common 唯一声明待写入的 `CONFIG_TESTING_KERNEL` 与 MPTCP 负选择，设备不重复声明。所有实际构建均由本轮锁覆盖该 selector。
 - `source_lock.py`、`profile_contract.py` 与 patch applicator 统一消费 `kernel_selection.py`；生产代码只有该模块解释 `KERNEL_PATCHVER`/`KERNEL_TESTING_PATCHVER`。
 - BBRv3 resolver、materializer 与 clean-apply checker 统一消费 `kernel_patch.py`，同时接受真实 Git/quilt 格式并拒绝危险或不完整路径。
 - source-lock schema 5 在 profile entry 中完整记录 channel/target/series/version/source hash；resolver、validator、digest、summary、applicator、provenance、firmware/Release verifier 与 fixtures 已同步升级，schema 4 明确拒绝。
@@ -498,7 +500,7 @@ renderer 按以下规则合并：
 - required config 自动派生 `<symbol>=y`。
 - exact-forbidden package 自动派生对应负选择。
 - `config.seed` 只保存 target、CPU flags、数值、字符串和不能由 package 合同表达的选项。
-- common 拥有两个设备共同的 kernel channel 回退值以及 MPTCP 负选择；手动 workflow 的选择在渲染后由 source lock 覆盖，设备 seed 不重复声明 kernel channel。
+- common 拥有显式 seed selector 与 MPTCP 负选择，实际通道由本轮 source lock 唯一确定。
 
 首次 `make defconfig` 后，normalizer 只处理 exact-forbidden 父应用遗留的已选子项；第二次 `defconfig` 后，`profile_contract.py` 一次性验证：
 
@@ -533,7 +535,7 @@ GeoIP 与 Geosite 的角色只在 `geodata-sources.json` 定义。resolver、val
 | `packages` | 以同名 custom feed 明确替换 Lean 默认 packages，追踪 `openwrt/packages@master`，为当前闭包提供维护更活跃的通用包 |
 | Lean `luci`/`routing`/`telephony` | 基座自带 feed；只安装当前 required 依赖展开到的源码 |
 | `small` | 当前选择的 `dns2socks`、`tcping`、`v2dat` 等 PassWall 依赖 |
-| `kenzo` | AdGuardHome、SmartDNS、ddns-go 及对应 LuCI 应用 |
+| `kenzo` | AdGuardHome、ddns-go 及对应 LuCI 应用，及 SmartDNS 的 LuCI 应用 |
 | `sbwml` | MosDNS 与 `luci-app-mosdns` |
 | `xiaorouji` | `Openwrt-Passwall/openwrt-passwall-packages` 中的代理核心与依赖 |
 | `passwall` | `Openwrt-Passwall/openwrt-passwall` 的 LuCI 应用 |
@@ -548,7 +550,7 @@ Lean 默认 LuCI 进入 `openwrt-25.12` 后，该分支在 2026-10-29 移除了 
 |---|---|
 | HAProxy | `feeds/packages/net/haproxy` |
 | AdGuardHome 与 LuCI | `feeds/kenzo` |
-| SmartDNS 与 LuCI | `feeds/kenzo` |
+| SmartDNS 服务端 / LuCI | `feeds/packages` / `feeds/kenzo` |
 | ddns-go 与 LuCI | `feeds/kenzo` |
 | PassWall LuCI | `feeds/passwall` |
 | MosDNS 与 LuCI | `feeds/sbwml` |
@@ -584,7 +586,7 @@ selector 只删除合同明确列出的同名源码冲突目录，随后从 sour
 
 只有 canonical 来源也不能解决当前闭包时，才允许进入 `source-compatibility.json`。当前窄规则是：
 
-- `libsepol` 和用户明确保留的旧 `wol` CLI 使用 package-local GNU17 语义，不降低全局 GCC15。
+- 用户明确保留的旧 `wol` CLI 使用 package-local GNU17 语义，不降低全局 GCC15。当前锁中的 `libsepol` 在原生默认语言标准下已用两个目标的 GCC 15/musl 完整构建库和工具，不再改写其 Makefile，也不删除构建依赖。
 - `small/tcping` 的自定义 `Build/Compile` 恢复 `$(TARGET_CONFIGURE_OPTS)`/`$(MAKE_FLAGS)` 语义，使 `CC`、`STRIP` 等仍来自 target toolchain。
 - R4S zram backend 的 kernel-series guard 由 selected series 动态扩展；上游原生支持时 no-op。
 - CycloneDX image SBOM 生产规则只在 Lean 缺失时补齐，并验证官方生成器文件和 executable mode。
@@ -654,7 +656,7 @@ AdGuardHome 保持 package 的 `--no-check-update`：最新版本由 Actions 生
 
 common 的内核/构建策略同样遵循精简原则：
 
-- `CONFIG_TESTING_KERNEL` 只表达 Lean 的 stable/testing channel：手动 workflow 显式选择并写入 lock，本地/自动 resolver 才使用 common 的 testing 回退值；精确 series/version/hash 仍由当轮 lock 决定。
+- `CONFIG_TESTING_KERNEL` 只表达最终的 Lean stable/testing 通道，不是自动策略开关；精确 series/version/hash 由锁确定。
 - `CONFIG_KERNEL_MPTCP` 与 `CONFIG_KERNEL_MPTCP_IPV6` 显式关闭。MPTCP 不加速普通 NAT 转发，也不是当前 PassWall 运行合同。
 - 继续使用 `-O2`、GCC15、OpenSSL ASM/runtime dispatch；生产路径不启用全局 LTO、GC sections、Mold 或 Clang ThinLTO。
 - 新的编译器/链接器选项必须分别证明运行性能、镜像体积或构建耗时收益，不能混称为“固件优化”。
@@ -797,7 +799,7 @@ common 只拥有协议与地址，R4S 的物理接口映射由 Lean target 拥�
 
 ### 10.2 DNS 与私密配置边界
 
-同时编译五个 DNS/代理组件不等于让五个服务争抢 `:53`。构建阶段只负责 package、provider、iptables 依赖、安全 package default 和配置接口兼容；其中 Kenzo feed compatibility 保证 AdGuardHome 的 redirect 同时覆盖 TCP/IPv6，并修复 SmartDNS 启动脚本在显式 loopback 设备后再次追加 `lo` 的问题；PassWall compatibility 保证临时 dnsmasq 规则目录的 jail mount 声明与目录生命周期一致。SmartDNS 本身虽然会记录“already configured, skip”，但重复生成的 UDP/TCP loopback bind 已在实机上造成接收队列耗尽和解析链 SERVFAIL，因此 package patch 必须在配置生成前去重。实际 listener、redirect 端口、upstream、cache、域名规则、PassWall DNS mode、节点和订阅仍由设备上的 UCI/YAML 决定。
+同时编译五个 DNS/代理组件不等于让五个服务争抢 `:53`。构建阶段只负责 package、provider、iptables 依赖、安全 package default 和配置接口兼容；其中 Kenzo feed compatibility 保证 AdGuardHome 的 redirect 同时覆盖 TCP/IPv6；官方 packages feed 上的补丁修复 SmartDNS 启动脚本在显式 loopback 设备后再次追加 `lo` 的问题；PassWall compatibility 保证临时 dnsmasq 规则目录的 jail mount 声明与目录生命周期一致。SmartDNS 本身虽然会记录“already configured, skip”，但重复生成的 UDP/TCP loopback bind 已在实机上造成接收队列耗尽和解析链 SERVFAIL，因此 package patch 必须在配置生成前去重。实际 listener、redirect 端口、upstream、cache、域名规则、PassWall DNS mode、节点和订阅仍由设备上的 UCI/YAML 决定。
 
 #### 10.2.1 AdGuard-first 的统一 53 入口
 
@@ -828,7 +830,7 @@ flowchart LR
 2. AdGuard 继续监听 `5553`；`upstream_dns` 中的 `[/lan/]127.0.0.1:53` 改为 `[/lan/]192.168.2.1:53`，`local_ptr_upstreams` 同样改为 `192.168.2.1:53`。这里使用设备当前 LAN 网关；LAN 地址变化时必须同步更新，补丁本身不写死该地址。
 3. 旧配置迁移必须先提交 YAML 中的两处本地上游，再启动或重启新版 AdGuard；确认四条 OUTPUT 规则存在且本机解析正常后，才执行 `uci -q del_list dhcp.@dnsmasq[0].server='127.0.0.1#5553'`、提交并 reload dnsmasq。不能把仍指向 `127.0.0.1:53` 的旧 YAML 与新版 `redirect` 同时启用，否则 AdGuard 的本地查询会被 OUTPUT 送回自身。验证失败时应先关闭现有 redirect 模式，而不是继续删除回退路径。
 4. PassWall 关闭自己的 DNS 劫持。新版 AdGuard redirect 已在 mangle 阶段保护 53；PassWall 的 TCP/UDP 53“不转发”条目可以继续保留，作为配置层的重复保护且不改变链路结果。若以后希望精简，也只能在新版规则实机生效后删除；旧固件没有这层保护，不能提前删除。
-5. SmartDNS 在 `lo:6053` 只生成一组 UDP/TCP 监听；Kenzo package patch 对隐式追加的 `lo` 去重，若上游启动脚本变化导致补丁失配，package 构建必须失败。当前链路已有 AdGuard optimistic cache 与 MosDNS lazy cache，SmartDNS 的 `prefetch_domain`、`serve_expired` 和全局极低 `rr_ttl_min` 默认不再叠加启用，除非通过压力测试证明有明确收益。
+5. SmartDNS 在 `lo:6053` 只生成一组 UDP/TCP 监听；官方 packages feed 上的补丁对隐式追加的 `lo` 去重，若上游启动脚本变化导致补丁失配，package 构建必须失败。当前链路已有 AdGuard optimistic cache 与 MosDNS lazy cache，SmartDNS 的 `prefetch_domain`、`serve_expired` 和全局极低 `rr_ttl_min` 默认不再叠加启用，除非通过压力测试证明有明确收益。
 
 这条链中 dnsmasq 不再把公网查询回送给 AdGuard；它只接受 AdGuard 对 `.lan` 和私网 PTR 的定向查询。LAN 客户端与路由器默认 resolver 的第一站都是 AdGuard，同时不改变 dnsmasq 的监听端口和 DHCP 职责。该拓扑是设备运行时配置，不作为 R4S/N5105 的跨设备 factory default。
 
@@ -922,7 +924,7 @@ IMAGE_PATTERN=*friendlyarm_nanopi-r4s*squashfs*sysupgrade.img.gz
 
 944 MiB rootfs partition 为 overlay 留出空间，不代表允许把额外应用塞进 manifest。当前 Lean 把 F2FS 阈值提高到 1 GiB，因此该 profile 首次启动实际需要 `e2fsprogs` 提供 `mkfs.ext4`；`mkf2fs` 继续保留以兼容后续分区或 fstools 策略变化。镜像仍使用 Lean target 当前的 squashfs/image pipeline，不维护一份 R4S 私有 image Makefile。
 
-selected kernel 由 common testing channel 和本轮 Lean Rockchip metadata 共同决定。设备 seed 不写 `CONFIG_LINUX_6_18` 或 point release，source lock 记录真实 series/version/hash。若 Lean testing channel 前进，R4S 必须保留要求的 target config/patch 语义；BBR 实现按 §13 选择。
+R4S 的 selected kernel 由本轮 Lean Rockchip 通道声明和共享选择策略共同决定。设备 seed 不写 `CONFIG_LINUX_6_18` 或 point release，source lock 记录真实 series/version/hash。若 Lean 的原生候选前进，R4S 必须保留要求的 target config/patch 语义；BBR 实现按 §13 选择。
 
 U-Boot、ATF、rkbin、BL31、DTS、SD signaling 与 LED 都使用本轮 Lean 原生定义。sbwml 的某个 boot component 版本号更新或降低都不能单独证明应该替换；只有当前 Lean target 的真实启动缺陷才允许评审窄修复，禁止删除整个 target 后拉取私有 tree。
 
@@ -1065,12 +1067,12 @@ PVE 部署必须配套 q35/OVMF、`cpu: host`、4 vCPU、VirtIO multiqueue=4、I
 BBRv3 不能作为与内核无关的普通 kmod 下载。正确路径是：
 
 1. 从 Lean target 解析 selected kernel channel、series、精确 version 与 source hash。
-2. 从受信任 provider 策略解析匹配 series 的最新 BBRv3 port。所有候选查询成功且明确不存在匹配移植时，source lock 记录 `in-tree` 和查询的 commit/路径，跳过该 series 的 port 下载及应用，保留所选内核自带的 BBR。查询失败、已有候选格式漂移、哈希不符或无法 clean-apply 均为真实失败。
+2. 冻结匹配 series 的受信任移植。新生产锁必须保留 BBRv3；旧锁的原生 BBR 标识仍可读取以解释历史产物，不构成新发布的兜底。
 3. 下载 patch，计算 SHA256，并对精确 pristine Linux tag clean-apply。
 4. 把当轮 patch 物化到 source-lock artifact。
 5. 安装进 Lean 对应 `hack-*`/`backport-*` patch stack。
 6. 继续使用 Lean `kmod-tcp-bbr`、`tcp_bbr.ko` 和运行名 `bbr`，由 FW3 应用配置。
-7. 从 build tree 的每一份 `tcp_bbr.ko` ELF `.modinfo` 读取实际版本与 vermagic。选中的 BBRv3 port 必须得到 `version=3`；原生 BBR 可以没有版本字段，两种模式都必须有匹配内核的 vermagic。
+7. 从 build tree 的每一份 `tcp_bbr.ko` ELF `.modinfo` 读取实际版本与 vermagic。新固件必须同时得到 `version=3` 和与内核匹配的 vermagic。
 8. 同时验证 `sch_fq.ko` 与同一 locked kernel vermagic。
 
 BBRv3 provider patch 允许两种真实格式：
@@ -1079,6 +1081,8 @@ BBRv3 provider patch 允许两种真实格式：
 - OpenWrt/quilt unified diff：使用配对的 `--- a/<path>` 与 `+++ b/<path>`，可以没有 `diff --git`。
 
 `kernel_patch.py` 必须从两种格式生成同一 touched-path 集合，拒绝 NUL、绝对路径、`..`、不配对 header、空 patch 和逃逸目标。resolver、materializer 与 clean-apply checker 复用该解析结果；测试不能只用 `diff --git` 的一行伪 fixture。
+
+7.3 的可核验来源是 [XanMod 官方维护仓](https://gitlab.com/xanmod/linux-patches)：只取匹配系列的 BBRv3 移植，不引入其内核、配置或其他 TCP 补丁；按与现有来源相同的锁、双哈希与成品验证处理。该移植在 7.3.10 使用同一个 disconnect 上下文适配；最终算法名仍为 bbr，模块版本必须为 3。
 
 2026-08-02 可行性审计已把 sbwml 当前 6.18 公开 port 的 20 个 quilt patch 顺序应用到 pristine Linux v6.18.38：20/20 clean-apply，通过 17 个 touched source paths；随后本项目 module-version companion 同样 clean-apply，最终保留 `BBR_VERSION=3` 与 `MODULE_INFO(version, ...)`。该结果证明 6.18 迁移可做，但正式构建仍必须按每轮 selected version 重新解析、冻结和验证，不能把本次 commit/hash 写成永久输入。
 
@@ -1163,7 +1167,7 @@ Release job 的授权矩阵是该依赖图的一部分：
 - 从 profile 目录自动发现目标。
 - 渲染 common/device kernel intent，并由共享 resolver 解析或接收一个完整 schema 5 source lock。
 - incoming lock 必须属于当前 repository commit 且 digest 与 dispatch metadata 一致。
-- 对选中 port 的内核物化两种受支持格式的 BBRv3 patch，并对精确内核版本 clean-apply；原生 BBR 的选择在报告中显式展示。
+- 对每个选中内核物化其受信任的 BBRv3 port，并对精确 tag 严格 clean-apply；候选缺少 v3 的原因进入 resolver 日志。
 - 上传一个 `source-lock` artifact 供两个 build job 共用。
 
 ### 15.2 build / check-final-config / verify-firmware
@@ -1365,7 +1369,7 @@ bash scripts/resolve-source-lock.sh digest \
   /tmp/source-input/source-lock.json
 ```
 
-该步骤访问真实上游并验证受控 release、selected channel/series/version/hash、以及两个 profile 各自的 BBR 选择。命令末尾可显式传 `stable` 或 `testing`；省略时使用 common seed 回退值。2026-08-02 审计中，testing 输出为 R4S/x86 的 `kernel_series=6.18`，精确 point release 仍由当轮 Lean 决定。
+该步骤访问真实上游并验证受控 release、selected channel/series/version/hash、以及两个 profile 各自的 BBR 选择。命令末尾可显式传 `stable` 或 `testing`；省略等价于 `latest`。2026-08-02 审计中，testing 输出为 R4S/x86 的 `kernel_series=6.18`，精确 point release 仍由当轮 Lean 决定。
 
 ### 17.3 最终配置与完整构建
 
@@ -1393,11 +1397,11 @@ make -j"$BUILD_JOBS" world
 - required package/config 全部存在，forbidden 和父应用残留子选项全部关闭。
 - package provider 与 `providers.tsv` 一致，当前 feeds/source overlays 全部来自 source lock。
 - firewall3/iptables、GCC15、OPKG/签名/TLS、SBOM、OpenSSL/zlib 优化成立，两个 squashfs profile 的 `e2fsprogs` 与 `mkf2fs` 启动依赖进入最终 manifest；LTO/GC/Mold、MPTCP、ALL_KMODS/ALL_NONSHARED 关闭。
-- 两个平台都使用 source lock 选择的同一 stable/testing channel，实际 target/series/version/hash 与 lock 完全一致。
+- 两个平台各自使用同一份 source lock 为其选定的 stable/testing channel，实际 target/series/version/hash 与 lock 完全一致。
 - R4S target、A72+A53 flags、LZ4 zram backend/default/library、native interface/IRQ、schedutil、crypto/CRC 和 OPP 语义存在。
 - N5105 target、x86-64-v2/Tremont flags、VirtIO built-in、igc、EEE disable、VLAN upstream/backport 等价语义存在。
 - common prepared source 具备 PPPoE IPv4/IPv6 GRO/GSO 语义。
-- 选中的 BBRv3 patch stack 对精确 kernel 已 clean-apply；无 port 的系列有原生 BBR 的明确记录；source compatibility 没有半应用或不明漂移。
+- 选中的 BBRv3 stack 对精确内核 clean-apply 并保留运行名和模块版本；source compatibility 不出现半应用或不明漂移。
 
 `make world` 必须一次并行成功。失败诊断只用于找到根因，不能改变 config、换 provider、降级 GCC、跳过 hash 或产生可发布固件。
 
@@ -1423,11 +1427,11 @@ Release 级验收在 GitHub 上完成完整闭环：aggregate 先复验两个 de
 
 本次迁移作为一个完整变更实施，不建立长期阶段分支：
 
-1. 把 testing channel 与 MPTCP 负选择收敛到 common，先实现 `kernel_selection.py` 和 schema 5，再切换所有消费者。
+1. 将通道选择策略归入共享 resolver、MPTCP 负选择归入 common，先实现 `kernel_selection.py` 和 schema 5，再切换所有消费者。
 2. 实现共享 `kernel_patch.py`，让 BBRv3 resolver/materializer/clean-apply 同时支持 Git 与 quilt patch，并补齐安全 fixture。
 3. 扩展声明式 kernel semantics 为 backport/prepared-upstream alternatives，修复 igc VLAN 6.18 误报。
 4. 调整 build 顺序为 download、target prepare、唯一 final contract、world；同步 provenance 与固件/Release verifier。
-5. 一次运行全部现有和新增测试，再使用真实 resolver 生成同一份双平台 6.18 source-lock。
+5. 一次运行全部现有和新增测试，再使用真实 resolver 生成同一份双目标 source lock。
 6. 执行一次 GitHub Actions `profile=all`，完成双平台构建、聚合、draft 回下载复验和发布。
 7. 全部通过后更新本节状态与实际 Action/Release 证据，移除实施期间的临时覆盖。
 
@@ -1436,15 +1440,15 @@ Release 级验收在 GitHub 上完成完整闭环：aggregate 先复验两个 de
 以下条件全部成立才算完成：
 
 1. 本地全部现有测试、语法检查和两个静态 profile contract 通过，并新增 selected-kernel、双 patch 格式和 upstream-or-backport fixtures。
-2. common 唯一拥有 `CONFIG_TESTING_KERNEL=y` 与 MPTCP 负选择；设备 seed 不再声明 stable/testing。
+2. common 唯一提供通道符号与 MPTCP 负选择；设备 seed 不重复声明，实际通道从同一锁分别写入。
 3. schema 5 source-lock 记录两个 profile 的 channel/series/version/source hash，且不包含永久动态版本、Action 伪执行身份或跳过 hash 的输入。
 4. workflow 中不存在 package 专用下载硬编码、文件大小启发式、成功态 diagnostics 或重复 kernel/patch 解释器。
-5. R4S 与 N5105 在同一新 source lock 下选择 Linux 6.18 并都完成 `target/linux/prepare`、最终 source semantics 和 `make world`。
-6. 对本轮精确 6.18 tag，BBRv3 provider patch 与 module-version compatibility clean-apply；两套成品都验证 BBRv3/sch_fq ELF metadata。
+5. R4S 与 N5105 分别采用同一新 source lock 为该目标选择的内核，并都完成 `target/linux/prepare`、最终 source semantics 和 `make world`。
+6. 对各目标锁定的精确内核 tag，BBRv3 provider patch 与 module-version compatibility clean-apply；两套成品都验证 BBRv3/sch_fq ELF metadata。
 7. 两个平台都通过最终 config、firmware、manifest、SBOM、GCC15、selected kernel、SHA256 和 provenance 验证。
 8. aggregate 只接受 lock 声明的完整 profile 集合；draft Release 只包含两个专业命名主镜像、两个完整包和全局 index/lock/SHA256，全部回下载后再次通过同一 verifier。
 9. 任意分支的 `all` 都成功公开指向当次构建 commit 的同一 draft，cleanup 仅在发布成功后执行。
-10. 文档状态更新为 Linux 6.18 双平台 CI/Release 已验收，并附实际 Action 与 Release 证据。
+10. 仅在双平台 CI/Release 已验收后更新状态，并附实际 Action 与 Release 证据。
 
 ## 19. 维护规则与风险
 
@@ -1453,7 +1457,7 @@ Release 级验收在 GitHub 上完成完整闭环：aggregate 先复验两个 de
 - 新兼容规则必须有当前 profile 构建失败证据、稳定语义锚点和 fixture。
 - 上游已包含等价实现时，兼容执行器应 no-op；出现半实现或漂移时失败。
 - Linux upstream 的 longterm 身份不等于 Lean target 已将其设为 stable；selected channel 以锁定 Lean metadata 为准。
-- testing channel 前进且缺少必要 target/package 适配时允许构建失败，不切换内核通道或发布半兼容固件。缺少可选 BBRv3 port 按 §13 记录并保留内核 BBR。
+- testing channel 前进但缺少必要适配时阻止发布，不接受半兼容固件。自动选择与显式方式见 §6.4。
 - 不因为 sbwml 或 kernel.org 出现更新 point release 就越过 Lean 单独改 version/hash；不引入私有 target、授权凭据或远程覆盖脚本。
 - R4S 2.208/1.8 GHz 是 selected Lean target 的显式超频风险；项目不在其上继续增加电压或频率。N5105 固定使用 `x86-64-v2` + Tremont tune，不引入严格 Tremont 或 x86-64-v3 候选。
 - R4S IRQ/RPS/XPS 与 N5105 queues/irqbalance 各只有一个 production 所有者，不积累开关和 fallback。
@@ -1468,7 +1472,7 @@ Release 级验收在 GitHub 上完成完整闭环：aggregate 先复验两个 de
 | Lean/feed/release 在构建期间变化 | prepare 只解析一次，build 只消费 commit-addressed URL、精确版本和 SHA256 |
 | 最新 HAProxy/AdGuardHome/Geo 数据与当前 recipe 不兼容 | 严格失败并修 recipe/接口；手动回滚也必须指定精确版本后重新生成完整 lock，不使用 `skip` |
 | release metadata/checksum 缺失或不一致 | resolver 拒绝该输入，不进入 matrix |
-| selected series 暂无可信 BBRv3 port | source lock 显式记录原生 BBR 与查询证据；后续匹配 port 可在下一轮吸收，内核通道不变 |
+| selected series 暂无可信 BBRv3 port | 最新模式显式排除该候选；显式指定则失败，不牺牲 BBRv3 |
 | BBR patch 应用但模块身份不符 | pristine clean-apply、prepared source 断言、cross-built ELF version/vermagic 与 firmware provenance 共同失败 |
 | 配置写了 `fq` 但固件缺 provider | common 必选 `kmod-sched`，成品检查 `sch_fq.ko` 及 vermagic |
 | GCC15 暴露旧 package 错误 | 只在真实闭包内优先使用 canonical OpenWrt packages/core；仍未解决才加窄语义规则，不回退 GCC、不关闭告警、不删 required package |
@@ -1540,8 +1544,8 @@ Release 级验收在 GitHub 上完成完整闭环：aggregate 先复验两个 de
 | GCC15 固定 | common 明确 `CONFIG_GCC_USE_VERSION_15=y`，不自动降级或切最高 major |
 | R4S 与 N5105 共用该共用的 | 应用、网络协议、上游锁、工具链、安全、发布和 verifier 都在 common/共享模块 |
 | 两个平台该优化的分别优化 | R4S ARMv8/A72+A53/r8168/IRQ/OPP/zram；N5105 x86-64-v2/Tremont/VirtIO/igc/4 queues/irqbalance |
-| Linux 6.18 | common 选择 testing channel，精确 6.18 point release/hash 从本轮 Lean 动态解析 |
-| 默认 BBR，兼容 IPv4/IPv6 TCP | 有匹配可信 port 则用 BBRv3 并核验 version `3`，否则保留原生 BBR；运行名/包名保持 `bbr`/`kmod-tcp-bbr` |
+| 最新兼容内核 | 对每个设备分别选择能保留 BBRv3 的最高原生系列，point release/hash 由本轮 Lean 动态解析 |
+| 默认 BBR，兼容 IPv4/IPv6 TCP | 保留 BBRv3 并核验 version `3`；运行名/包名保持 `bbr`/`kmod-tcp-bbr` |
 | 只编译实际需要的插件 | required dependency closure + exact/regex forbidden + final manifest；不维护未选择 package |
 | Geodata 与 Geoview | GeoIP/Geosite 均来自 Loyalsoldier 动态 release，`v2ray-geodata` 打包，Geoview 由 PassWall packages provider 编译 |
 | HAProxy/AdGuardHome/Geo 始终新 | prepare 解析最新 LTS/stable，写入真实 hash；设备内不绕过 package manager 自更新 |
