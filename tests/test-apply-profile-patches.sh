@@ -5,6 +5,10 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
+seed="$tmpdir/r4s.seed"
+x86_seed="$tmpdir/x86.seed"
+bash "$repo_root/scripts/render-profile.sh" config r4s "$seed"
+bash "$repo_root/scripts/render-profile.sh" config x86-n5105-pve "$x86_seed"
 lock_dir="$tmpdir/source-input"
 openwrt="$tmpdir/openwrt"
 mkdir -p "$lock_dir/bbr3/6.12" \
@@ -176,6 +180,7 @@ PKG_NAME:=libsepol
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/host-build.mk
 EOF
+cp "$openwrt/package/libs/libsepol/Makefile" "$tmpdir/libsepol.mk.orig"
 cat > "$openwrt/package/lean/wol/Makefile" <<'EOF'
 include $(TOPDIR)/rules.mk
 PKG_NAME:=wol
@@ -473,7 +478,7 @@ boot() {
 }
 EOF
 bash "$repo_root/scripts/apply-profile-patches.sh" \
-  r4s "$openwrt" "$lock_dir/source-lock.json" "$report"
+  r4s "$openwrt" "$lock_dir/source-lock.json" "$report" "$seed"
 
 FW_INIT="$firewall_files/firewall.init" bash <<'SH'
 set -eu
@@ -531,11 +536,7 @@ module_version_patch="$openwrt/target/linux/generic/hack-6.12/996-bbrv3-module-v
 [ "$(sha256sum "$module_version_patch" | awk '{print $1}')" = "$(
   sha256sum "$repo_root/patchsets/common/kernel/bbr3-module-version.patch" | awk '{print $1}'
 )" ]
-grep -Fxq 'TARGET_CFLAGS += -std=gnu17' "$openwrt/package/libs/libsepol/Makefile"
-if grep -Eq '^PKG_(VERSION|HASH):=' "$openwrt/package/libs/libsepol/Makefile"; then
-  echo "libsepol compatibility fixture unexpectedly depends on version/hash fields" >&2
-  exit 1
-fi
+cmp "$tmpdir/libsepol.mk.orig" "$openwrt/package/libs/libsepol/Makefile"
 grep -Fxq 'TARGET_CFLAGS += -std=gnu17' "$openwrt/package/lean/wol/Makefile"
 if grep -Eq '^PKG_(VERSION|HASH):=' "$openwrt/package/lean/wol/Makefile"; then
   echo "wol compatibility fixture unexpectedly depends on version/hash fields" >&2
@@ -589,14 +590,13 @@ import sys
 
 args = Path(sys.argv[1]).read_bytes().decode().rstrip('\0').split('\0')
 assert args[:3] == ['ipt2socks', 'ipt2socks_test_TCP_UDP', '/tmp/test log'], args
-for option, expected in {'-j': '2', '-l': '1234', '-b': '0.0.0.0', '-B': '::',
+assert '-j' not in args, args  # No repository worker override.
+for option, expected in { '-l': '1234', '-b': '0.0.0.0', '-B': '::',
                          '-s': '127.0.0.1', '-p': '1080', '-a': 'user name',
                          '-k': 'pass word', '-o': '60', '-n': '65535'}.items():
     assert args.count(option) == 1 and args[args.index(option) + 1] == expected, args
 assert '-v' in args and '-R' not in args, args
 PY
-grep -Eq '^applied_feed_passwall=ipt2socks-workers\.patch sha256:[0-9a-f]{64}$' \
-  "$report"
 grep -Fqx $'\t\tuci -q del_list dhcp.@dnsmasq[0].addnmount="${GLOBAL_DNSMASQ_CONF_PATH}"' \
   "$openwrt/feeds/passwall/luci-app-passwall/root/usr/share/passwall/app.sh"
 grep -Fqx $'\t\t[ ! -e "${GLOBAL_DNSMASQ_CONF_PATH}" ] || \\' \
@@ -679,8 +679,6 @@ if grep -Eq '^PKG_(VERSION|HASH):=' "$openwrt/feeds/small/tcping/Makefile"; then
   echo "tcping compatibility fixture unexpectedly depends on version/hash fields" >&2
   exit 1
 fi
-grep -qx 'source_compatibility_libsepol_gnu17_status=inserted' "$report"
-grep -qx 'source_compatibility_libsepol_gnu17_detail=gnu17' "$report"
 grep -qx 'source_compatibility_wol_gnu17_status=inserted' "$report"
 grep -qx 'source_compatibility_wol_gnu17_detail=gnu17' "$report"
 grep -qx 'source_compatibility_tcping_target_make_environment_status=inserted' "$report"
@@ -709,12 +707,43 @@ grep -qx 'bbrv3_module_version_destination=target/linux/generic/hack-6.12/996-bb
 grep -qx 'assertion_BBR_VERSION=3' "$report"
 grep -qx 'assertion_module_version_metadata=retained' "$report"
 
+# The x86 nested kernel patch is applicable only when BOTH the kernel series
+# and the explicitly selected offload package match. Use the real layer parser.
+xdir="$tmpdir/x86-input"
+mkdir -p "$xdir" "$openwrt/target/linux/x86" "$openwrt/target/linux/generic/hack-7.3"
+cp -r "$lock_dir/bbr3" "$xdir/"
+cp -r "$xdir/bbr3/6.12" "$xdir/bbr3/7.3"
+for series in 6.12 7.3; do
+  python3 - "$lock_dir/source-lock.json" "$series" "$xdir/source-lock.json" <<'PYX'
+import json,sys
+doc=json.loads(open(sys.argv[1]).read().replace("6.12",sys.argv[2]).replace('"r4s"', '"x86-n5105-pve"').replace("rockchip", "x86"))
+with open(sys.argv[3], "w") as out:
+    json.dump(doc,out)
+PYX
+  printf 'KERNEL_PATCHVER:=%s\n' "$series" > "$openwrt/target/linux/x86/Makefile"
+  if [ "$series" = 7.3 ]; then
+    sed 's/^CONFIG_PACKAGE_kmod-ipt-offload=y$/# CONFIG_PACKAGE_kmod-ipt-offload is not set/' "$x86_seed" > "$xdir/off.seed"
+    bash "$repo_root/scripts/apply-profile-patches.sh" x86-n5105-pve "$openwrt" "$xdir/source-lock.json" "$xdir/off.report" "$xdir/off.seed"
+    grep -q '^skipped_device=linux-7.3-xt-flowoffload.patch' "$xdir/off.report"
+  fi
+  bash "$repo_root/scripts/apply-profile-patches.sh" x86-n5105-pve "$openwrt" "$xdir/source-lock.json" "$xdir/$series.report" "$x86_seed"
+done
+grep -q '^skipped_device=linux-7.3-xt-flowoffload.patch' "$xdir/6.12.report"
+grep -q '^applied_device=linux-7.3-xt-flowoffload.patch' "$xdir/7.3.report"
 # The same semantic rule extends whatever selected kernel series the lock
 # provides; neither the policy nor the implementation enumerates 6.18.
+# An unselected feature must not read or mutate its source.
+zram_mk="$openwrt/package/kernel/linux/modules/other.mk"
+mv "$zram_mk" "$zram_mk.held"
+python3 "$repo_root/scripts/apply-source-compatibility.py" \
+  "$repo_root/profiles/common/source-compatibility.json" "$openwrt" \
+  "$tmpdir/x86-compat-report" 6.18 "$x86_seed"
+grep -qx 'source_compatibility_zram_selected_kernel_backend_status=not-selected' "$tmpdir/x86-compat-report"
+mv "$zram_mk.held" "$zram_mk"
 zram_618_report="$tmpdir/source-compatibility-zram-618.txt"
 python3 "$repo_root/scripts/apply-source-compatibility.py" \
   "$repo_root/profiles/common/source-compatibility.json" "$openwrt" \
-  "$zram_618_report" 6.18
+  "$zram_618_report" 6.18 "$seed"
 grep -Fqx '    if LINUX_6_12 || LINUX_6_18' \
   "$openwrt/package/kernel/linux/modules/other.mk"
 grep -qx 'source_compatibility_zram_selected_kernel_backend_status=inserted' \
@@ -725,7 +754,7 @@ grep -qx 'source_compatibility_zram_selected_kernel_backend_detail=KERNEL_ZRAM_B
 zram_618_second_report="$tmpdir/source-compatibility-zram-618-second.txt"
 python3 "$repo_root/scripts/apply-source-compatibility.py" \
   "$repo_root/profiles/common/source-compatibility.json" "$openwrt" \
-  "$zram_618_second_report" 6.18
+  "$zram_618_second_report" 6.18 "$seed"
 grep -qx 'source_compatibility_zram_selected_kernel_backend_status=upstream' \
   "$zram_618_second_report"
 
@@ -736,7 +765,7 @@ sed -i 's/if LINUX_6_12 || LINUX_6_18/if LINUX_6_12 \&\& EXPERIMENTAL_ZRAM/' \
   "$openwrt/package/kernel/linux/modules/other.mk"
 if python3 "$repo_root/scripts/apply-source-compatibility.py" \
   "$repo_root/profiles/common/source-compatibility.json" "$openwrt" \
-  "$tmpdir/source-compatibility-zram-drift.txt" 6.18 \
+  "$tmpdir/source-compatibility-zram-drift.txt" 6.18 "$seed" \
   >"$tmpdir/source-compatibility-zram-drift.out" 2>&1; then
   echo "zram compatibility accepted a non-canonical kernel guard" >&2
   exit 1
@@ -747,18 +776,15 @@ cp "$tmpdir/other.mk.valid" "$openwrt/package/kernel/linux/modules/other.mk"
 
 second_report="$tmpdir/patch-report-second.txt"
 bash "$repo_root/scripts/apply-profile-patches.sh" \
-  r4s "$openwrt" "$lock_dir/source-lock.json" "$second_report"
-[ "$(grep -Fxc 'TARGET_CFLAGS += -std=gnu17' "$openwrt/package/libs/libsepol/Makefile")" -eq 1 ]
+  r4s "$openwrt" "$lock_dir/source-lock.json" "$second_report" "$seed"
+cmp "$tmpdir/libsepol.mk.orig" "$openwrt/package/libs/libsepol/Makefile"
 [ "$(grep -Fxc 'TARGET_CFLAGS += -std=gnu17' "$openwrt/package/lean/wol/Makefile")" -eq 1 ]
 [ "$(grep -Fo '$(TARGET_CONFIGURE_OPTS)' "$openwrt/feeds/small/tcping/Makefile" | wc -l)" -eq 1 ]
-grep -qx 'source_compatibility_libsepol_gnu17_status=upstream' "$second_report"
 grep -qx 'source_compatibility_wol_gnu17_status=upstream' "$second_report"
 grep -qx 'source_compatibility_tcping_target_make_environment_status=upstream' "$second_report"
 grep -qx 'source_compatibility_zram_selected_kernel_backend_status=upstream' "$second_report"
 grep -qx 'source_compatibility_image_cyclonedx_sbom_status=upstream' "$second_report"
 grep -Eq '^present_common=dnsmasq-addnmount-jail\.patch sha256:[0-9a-f]{64}$' \
-  "$second_report"
-grep -Eq '^present_feed_passwall=ipt2socks-workers\.patch sha256:[0-9a-f]{64}$' \
   "$second_report"
 grep -Eq '^present_feed_passwall=dnsmasq-addnmount-lifecycle\.patch sha256:[0-9a-f]{64}$' \
   "$second_report"
@@ -793,7 +819,7 @@ with open(lock_path, "w", encoding="utf-8") as handle:
 PY
 upstream_module_report="$tmpdir/patch-report-upstream-module.txt"
 bash "$repo_root/scripts/apply-profile-patches.sh" \
-  r4s "$openwrt" "$lock_dir/source-lock.json" "$upstream_module_report"
+  r4s "$openwrt" "$lock_dir/source-lock.json" "$upstream_module_report" "$seed"
 [ ! -e "$openwrt/target/linux/generic/hack-6.12/996-bbrv3-module-version.patch" ]
 grep -qx 'bbrv3_module_version_status=upstream' "$upstream_module_report"
 
@@ -808,7 +834,7 @@ endef
 EOF
 third_report="$tmpdir/source-compatibility-upstream.txt"
 python3 "$repo_root/scripts/apply-source-compatibility.py" \
-  "$repo_root/profiles/common/source-compatibility.json" "$openwrt" "$third_report" 6.12
+  "$repo_root/profiles/common/source-compatibility.json" "$openwrt" "$third_report" 6.12 "$seed"
 grep -qx 'source_compatibility_tcping_target_make_environment_status=upstream' "$third_report"
 grep -qx 'source_compatibility_tcping_target_make_environment_detail=$(MAKE_FLAGS)' "$third_report"
 
@@ -838,7 +864,7 @@ rm "$openwrt/scripts/openwrt-sbom/package-metadata.pl" \
   "$openwrt/scripts/openwrt-sbom/metadata.pm"
 native_report="$tmpdir/source-compatibility-native.txt"
 python3 "$repo_root/scripts/apply-source-compatibility.py" \
-  "$repo_root/profiles/common/source-compatibility.json" "$openwrt" "$native_report" 6.12
+  "$repo_root/profiles/common/source-compatibility.json" "$openwrt" "$native_report" 6.12 "$seed"
 grep -qx 'source_compatibility_image_cyclonedx_sbom_status=upstream' "$native_report"
 
 cat > "$openwrt/feeds/small/tcping/Makefile" <<'EOF'
@@ -852,7 +878,7 @@ endef
 EOF
 if python3 "$repo_root/scripts/apply-source-compatibility.py" \
   "$repo_root/profiles/common/source-compatibility.json" "$openwrt" \
-  "$tmpdir/source-compatibility-drift.txt" 6.12 \
+  "$tmpdir/source-compatibility-drift.txt" 6.12 "$seed" \
   >"$tmpdir/source-compatibility-drift.out" 2>&1; then
   echo "tcping compatibility unexpectedly accepted a changed custom recipe" >&2
   exit 1
@@ -886,7 +912,7 @@ path.write_text(
 PY
 if python3 "$repo_root/scripts/apply-source-compatibility.py" \
   "$repo_root/profiles/common/source-compatibility.json" "$openwrt" \
-  "$tmpdir/source-compatibility-partial.txt" 6.12 \
+  "$tmpdir/source-compatibility-partial.txt" 6.12 "$seed" \
   >"$tmpdir/source-compatibility-partial.out" 2>&1; then
   echo "image SBOM compatibility unexpectedly accepted a partial semantic block" >&2
   exit 1
@@ -902,7 +928,7 @@ endef
 EOF
 if python3 "$repo_root/scripts/apply-source-compatibility.py" \
   "$repo_root/profiles/common/source-compatibility.json" "$openwrt" \
-  "$tmpdir/source-compatibility-missing-generator.txt" 6.12 \
+  "$tmpdir/source-compatibility-missing-generator.txt" 6.12 "$seed" \
   >"$tmpdir/source-compatibility-missing-generator.out" 2>&1; then
   echo "image SBOM compatibility accepted a missing generator" >&2
   exit 1

@@ -373,7 +373,7 @@ for bad in ("skip", "latest", "a" * 63):
 
 port_commit = "9" * 40
 origin_path = "6.12/0002-bbr3.patch"
-raw_url = module.github_raw_url(
+raw_url = module.repository_raw_url(
     "https://github.com/CachyOS/kernel-patches.git", port_commit, origin_path
 )
 
@@ -551,7 +551,7 @@ routine_update["kernel_features"]["bbr3"]["ports"]["6.12"].update(
 )
 routine_update["kernel_features"]["bbr3"]["ports"]["6.12"]["patches"][0][
     "raw_url"
-] = module.github_raw_url(
+] = module.repository_raw_url(
     "https://github.com/CachyOS/kernel-patches.git", "8" * 40, origin_path
 )
 routine_update["upstream_artifacts"]["haproxy"].update(
@@ -677,17 +677,22 @@ quilt_patch_payload = (
     b"@@ -1 +1 @@\n-old\n+new\n"
 )
 original_resolve_git_ref = module.resolve_git_ref
-original_github_tree_files = module.github_tree_files
+original_repository_tree_files = module.repository_tree_files
 original_download_bytes = module.download_bytes
 with mock.patch.object(module, "api_json", return_value={
     "truncated": False, "tree": [{"type": "blob", "path": None}]
 }):
     try:
-        module.github_tree_files("https://github.com/example/ports.git", "c" * 40)
+        module.repository_tree_files("https://github.com/example/ports.git", "c" * 40)
     except module.ResolutionError as exc:
         assert "invalid Git tree" in str(exc)
     else:
         raise AssertionError("malformed Git tree was accepted as an empty provider")
+assert module.repository_raw_url("https://gitlab.com/xanmod/linux-patches.git", "a"*40, "x/y.patch") == (
+    "https://gitlab.com/api/v4/projects/xanmod%2Flinux-patches/repository/files/x%2Fy.patch/raw?ref="+"a"*40
+)
+with mock.patch.object(module, "run", side_effect=["", "", "100644 blob deadbeef\ta/b.patch\x00160000 commit deadbeef\tsubmodule\x00"]):
+    assert module.repository_tree_files("https://gitlab.com/xanmod/linux-patches.git", "a"*40) == {"a/b.patch"}
 unproven_native = json.loads(json.dumps(base))
 bbr = unproven_native["kernel_features"]["bbr3"]
 bbr["algorithm"] = None
@@ -703,6 +708,19 @@ except module.ResolutionError as exc:
     assert "provider absence evidence" in str(exc)
 else:
     raise AssertionError("unproven absence was accepted as native BBR")
+# Even a structurally valid historical in-tree lock must not enter today's build.
+absence = unproven_native["kernel_features"]["bbr3"]["ports"]["6.12"]
+absence["checked_providers"] = [
+    module.bbr_provider_lookup(provider, "6.12") | {"commit": "c" * 40}
+    for provider in module.load_bbr_policy(root)["providers"]
+]
+with tempfile.TemporaryDirectory() as tmp:
+    try:
+        module.materialize_bbr_patches(unproven_native, pathlib.Path(tmp))
+    except module.ResolutionError as exc:
+        assert "production build requires a BBRv3 port" in str(exc), str(exc)
+    else:
+        raise AssertionError("production build accepted legacy BBR")
 try:
     module.resolve_git_ref = lambda url, ref: {
         "url": url,
@@ -710,14 +728,14 @@ try:
         "resolved_ref": "refs/heads/main",
         "commit": "c" * 40,
     }
-    module.github_tree_files = lambda _url, _commit: {"6.12/bbr3.patch"}
+    module.repository_tree_files = lambda _url, _commit: {"6.12/bbr3.patch"}
     module.download_bytes = lambda _url: patch_payload
     resolved_port = module.resolve_bbr_port(policy, "6.12")
     assert resolved_port["provider"] == "fixture-single"
     assert resolved_port["patches"][0]["sha256"] == hashlib.sha256(patch_payload).hexdigest()
 finally:
     module.resolve_git_ref = original_resolve_git_ref
-    module.github_tree_files = original_github_tree_files
+    module.repository_tree_files = original_repository_tree_files
     module.download_bytes = original_download_bytes
 
 multi_policy = json.loads(json.dumps(policy))
@@ -740,7 +758,7 @@ try:
         "resolved_ref": "refs/heads/main",
         "commit": "d" * 40,
     }
-    module.github_tree_files = lambda url, _commit: (
+    module.repository_tree_files = lambda url, _commit: (
         set()
         if url.endswith("ports.git")
         else {
@@ -762,7 +780,7 @@ try:
     assert native["provider"] == "in-tree"
     assert len(native["checked_providers"]) == len(multi_policy["providers"])
     assert all(item["commit"] == "d" * 40 for item in native["checked_providers"])
-    with mock.patch.object(module, "github_tree_files", side_effect=module.ResolutionError("tree lookup failed")):
+    with mock.patch.object(module, "repository_tree_files", side_effect=module.ResolutionError("tree lookup failed")):
         try:
             module.resolve_bbr_port(multi_policy, "7.3")
         except module.ResolutionError as exc:
@@ -771,7 +789,7 @@ try:
             raise AssertionError("failed provider lookup was mistaken for a missing port")
 finally:
     module.resolve_git_ref = original_resolve_git_ref
-    module.github_tree_files = original_github_tree_files
+    module.repository_tree_files = original_repository_tree_files
     module.download_bytes = original_download_bytes
 
 materialized_lock = json.loads(json.dumps(base))
@@ -788,27 +806,27 @@ finally:
 
 # Context rebasing must preserve upstream provenance and reject either hash drifting.
 import runpy
-timer_fixture = runpy.run_path(str(root / "tests/test-bbr3-patch.py"))
-timer_original = timer_fixture["original"]
-timer_expected = timer_fixture["expected"]
+context_fixture = runpy.run_path(str(root / "tests/test-bbr3-patch.py"))
+original_context = context_fixture["disconnect"]
+adapted_context = context_fixture["expected_disconnect"]
 with mock.patch.object(module, "resolve_git_ref", return_value={
     "commit": "c" * 40, "resolved_ref": "refs/heads/main",
-}), mock.patch.object(module, "github_tree_files", return_value={"6.12/bbr3.patch"}), \
-     mock.patch.object(module, "download_bytes", return_value=timer_original):
+}), mock.patch.object(module, "repository_tree_files", return_value={"6.12/bbr3.patch"}), \
+     mock.patch.object(module, "download_bytes", return_value=original_context):
     rebased = module.resolve_bbr_port(policy, "6.12")["patches"][0]
-assert rebased["origin_sha256"] == hashlib.sha256(timer_original).hexdigest()
-assert rebased["sha256"] == hashlib.sha256(timer_expected).hexdigest()
+assert rebased["origin_sha256"] == hashlib.sha256(original_context).hexdigest()
+assert rebased["sha256"] == hashlib.sha256(adapted_context).hexdigest()
 materialized_patch.update(rebased)
-materialized_patch["raw_url"] = module.github_raw_url(
+materialized_patch["raw_url"] = module.repository_raw_url(
     materialized_lock["kernel_features"]["bbr3"]["ports"]["6.12"]["origin_url"],
     materialized_lock["kernel_features"]["bbr3"]["ports"]["6.12"]["origin_commit"],
     rebased["origin_path"],
 )
 with tempfile.TemporaryDirectory() as directory, \
-     mock.patch.object(module, "download_bytes", return_value=timer_original):
+     mock.patch.object(module, "download_bytes", return_value=original_context):
     output = pathlib.Path(directory)
     assert module.materialize_bbr_patches(materialized_lock, output) == 1
-    assert (output / rebased["artifact_path"]).read_bytes() == timer_expected
+    assert (output / rebased["artifact_path"]).read_bytes() == adapted_context
     for field in ("origin_sha256", "sha256"):
         saved = materialized_patch[field]
         materialized_patch[field] = "0" * 64
@@ -821,9 +839,9 @@ with tempfile.TemporaryDirectory() as directory, \
         materialized_patch[field] = saved
     # A lock that froze upstream bytes requests no derivation, even for this hunk.
     materialized_patch.pop("origin_sha256")
-    materialized_patch["sha256"] = hashlib.sha256(timer_original).hexdigest()
+    materialized_patch["sha256"] = hashlib.sha256(original_context).hexdigest()
     assert module.materialize_bbr_patches(materialized_lock, output) == 1
-    assert (output / rebased["artifact_path"]).read_bytes() == timer_original
+    assert (output / rebased["artifact_path"]).read_bytes() == original_context
 
 print("Source-lock resolver fixture tests passed.")
 PY
