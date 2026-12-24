@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  apply-profile-patches.sh <profile> <openwrt-dir> <source-lock.json> <report.txt>
+  apply-profile-patches.sh <profile> <openwrt-dir> <source-lock.json> <report.txt> <rendered-config.seed>
 
 Applies repository-owned OpenWrt common/device patches, feed-local patches,
 source compatibility, and the BBRv3 port selected by the immutable source lock.
@@ -16,8 +16,9 @@ profile="${1:-${PROFILE:-}}"
 openwrt_dir="${2:-}"
 source_lock="${3:-${SOURCE_LOCK:-}}"
 report="${4:-}"
+config="${5:-}"
 
-if [ -z "$profile" ] || [ -z "$openwrt_dir" ] || [ -z "$source_lock" ] || [ -z "$report" ]; then
+if [ -z "$profile" ] || [ -z "$openwrt_dir" ] || [ -z "$source_lock" ] || [ -z "$report" ] || [ ! -r "$config" ]; then
   usage
   exit 2
 fi
@@ -71,7 +72,7 @@ actual_series="$(
 
 apply_series() {
   local layer="$1" directory="$2" worktree="$3" series_file="$2/series"
-  local patch_name patch_path state
+  local entry patch_name patch_path state selected_series symbol extra
   [ -f "$series_file" ] || {
     echo "::error::Missing $layer patch series: $series_file" >&2
     exit 1
@@ -80,9 +81,8 @@ apply_series() {
     echo "::error::$layer patch target is not a Git worktree: $worktree" >&2
     exit 1
   }
-  while IFS= read -r patch_name || [ -n "$patch_name" ]; do
-    patch_name="${patch_name%%#*}"
-    patch_name="$(printf '%s' "$patch_name" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  while IFS= read -r entry || [ -n "$entry" ]; do
+    read -r patch_name selected_series symbol extra <<< "${entry%%#*}"
     [ -n "$patch_name" ] || continue
     [[ "$patch_name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.patch$ ]] || {
       echo "::error::Unsafe patch name in $series_file: $patch_name" >&2
@@ -93,6 +93,16 @@ apply_series() {
       echo "::error::Missing patch listed by $series_file: $patch_name" >&2
       exit 1
     }
+    if [[ -n "$selected_series" || -n "$symbol" || -n "$extra" ]]; then
+      [[ "$selected_series" =~ ^[0-9]+[.][0-9]+$ && "$symbol" =~ ^CONFIG_PACKAGE_[A-Za-z0-9_.+-]+$ && -z "$extra" ]] || {
+        echo "::error::Invalid kernel-series/package selector in $series_file: $entry" >&2
+        exit 2
+      }
+      if [[ "$selected_series" != "$kernel_series" ]] || ! grep -Fxq -e "$symbol=y" -e "$symbol=m" "$config"; then
+        printf 'skipped_%s=%s requires:%s,%s\n' "$layer" "$patch_name" "$selected_series" "$symbol" >> "$report"
+        continue
+      fi
+    fi
     if git -C "$worktree" apply --check "$patch_path" >/dev/null 2>&1; then
       git -C "$worktree" apply "$patch_path"
       state="applied"
@@ -122,7 +132,7 @@ source_lock_digest="$(bash "$repo_root/scripts/resolve-source-lock.sh" digest "$
 
 python3 "$repo_root/scripts/apply-source-compatibility.py" \
   "$repo_root/profiles/common/source-compatibility.json" "$openwrt_dir" "$report" \
-  "$kernel_series"
+  "$kernel_series" "$config"
 apply_series common "$repo_root/patchsets/common" "$openwrt_dir"
 apply_series device "$repo_root/patchsets/$profile" "$openwrt_dir"
 apply_series feed_passwall "$repo_root/patchsets/feeds/passwall" \

@@ -135,6 +135,16 @@ def selected_series(target_makefile: str, channel: str) -> str:
     return matches[0]
 
 
+def channel_candidates(target_makefile: str, selection: str) -> list[tuple[str, str]]:
+    """List native target channels, newest numerical series first, stable on a tie."""
+    if selection != "latest":
+        return [(selection, selected_series(target_makefile, selection))]
+    candidates = [("stable", selected_series(target_makefile, "stable"))]
+    if re.search(r"^KERNEL_TESTING_PATCHVER\s*:?=", target_makefile, re.MULTILINE):
+        candidates.append(("testing", selected_series(target_makefile, "testing")))
+    return sorted(candidates, key=lambda row: tuple(map(int, row[1].split("."))), reverse=True)
+
+
 def exact_version_and_hash(kernel_metadata: str, series: str) -> tuple[str, str]:
     """Resolve Lean's exact point release and source hash for a selected series."""
 

@@ -21,16 +21,15 @@ from typing import Any, Iterable
 
 from bbr3_module_version import BBRModuleVersionError, validate_policy_compatibility
 from kernel_patch import KernelPatchError, inspect_patch
-from bbr3_patch import adapt_bbr_patch, rebase_timer_context
+from bbr3_patch import adapt_bbr_patch
 from kernel_selection import (
     KernelSelectionError,
-    apply_channel_override,
+    CHANNEL_VARIABLES,
+    channel_candidates,
     exact_version_and_hash,
-    selected_channel,
-    selected_series,
 )
 
-from profile_model import ProfileModelError, ProfileRepository, parse_config
+from profile_model import ProfileModelError, ProfileRepository
 
 
 SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -187,14 +186,13 @@ def resolve_tag_commit(url: str, tag: str) -> str:
     return require_sha1(values[0], f"{url} tag {tag}")
 
 
-def github_raw_url(repo_url: str, commit: str, path: str) -> str:
-    parsed = urllib.parse.urlparse(repo_url)
-    if parsed.hostname not in {"github.com", "www.github.com"}:
-        raise ResolutionError(f"cannot form immutable raw URL for non-GitHub repo: {repo_url}")
-    repo_path = parsed.path.strip("/").removesuffix(".git")
-    if repo_path.count("/") != 1:
-        raise ResolutionError(f"invalid GitHub repository URL: {repo_url}")
-    return f"https://raw.githubusercontent.com/{repo_path}/{commit}/{path}"
+def repository_raw_url(repo_url: str, commit: str, path: str) -> str:
+    host, slug = repository_location(repo_url)
+    if host == "gitlab.com":
+        project = urllib.parse.quote(slug, safe="")
+        encoded_path = urllib.parse.quote(path, safe="")
+        return f"https://gitlab.com/api/v4/projects/{project}/repository/files/{encoded_path}/raw?ref={commit}"
+    return f"https://raw.githubusercontent.com/{slug}/{commit}/{path}"
 
 
 def split_feed_url(spec: str) -> tuple[str, str]:
@@ -682,16 +680,28 @@ def profile_digest(repo_root: pathlib.Path, profile: str) -> str:
     )
 
 
-def github_repo_slug(repo_url: str) -> str:
-    parsed = urllib.parse.urlparse(repo_url.removesuffix(".git"))
-    slug = parsed.path.strip("/")
-    if parsed.hostname not in {"github.com", "www.github.com"} or slug.count("/") != 1:
-        raise ResolutionError(f"invalid GitHub repository URL: {repo_url}")
-    return slug
+def repository_location(repo_url: str) -> tuple[str, str]:
+    parsed = urllib.parse.urlparse(repo_url)
+    slug = parsed.path.strip("/").removesuffix(".git")
+    if (
+        parsed.scheme != "https" or parsed.netloc not in ("github.com", "www.github.com", "gitlab.com")
+        or parsed.params or parsed.query or parsed.fragment
+        or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", slug)
+        or any(part in (".", "..") for part in slug.split("/"))
+    ):
+        raise ResolutionError(f"invalid source repository URL: {repo_url}")
+    return parsed.netloc, slug
 
 
-def github_tree_files(repo_url: str, commit: str) -> set[str]:
-    slug = github_repo_slug(repo_url)
+def repository_tree_files(repo_url: str, commit: str) -> set[str]:
+    host, slug = repository_location(repo_url)
+    if host == "gitlab.com":
+        # Inspect the exact immutable tree; no pagination gaps count as absence.
+        with tempfile.TemporaryDirectory() as directory:
+            run("git", "init", "--bare", "--quiet", directory)
+            run("git", "-C", directory, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", repo_url, commit)
+            tree = run("git", "-C", directory, "ls-tree", "-rz", commit)
+        return {entry.split("\t", 1)[1] for entry in tree.split("\0") if entry and entry.split(" ", 2)[1] == "blob"}
     tree = api_json(
         f"https://api.github.com/repos/{slug}/git/trees/{commit}?recursive=1"
     )
@@ -786,7 +796,7 @@ def resolve_bbr_port(
         identity = (repo_url, requested_ref)
         if identity not in snapshots:
             resolved = resolve_git_ref(repo_url, requested_ref)
-            snapshots[identity] = (resolved, github_tree_files(repo_url, resolved["commit"]))
+            snapshots[identity] = (resolved, repository_tree_files(repo_url, resolved["commit"]))
         resolved, files = snapshots[identity]
         source_path = lookup["path"]
 
@@ -827,7 +837,7 @@ def resolve_bbr_port(
 
         patches: list[dict[str, Any]] = []
         for index, origin_path in enumerate(origin_paths, start=1):
-            raw_url = github_raw_url(repo_url, resolved["commit"], origin_path)
+            raw_url = repository_raw_url(repo_url, resolved["commit"], origin_path)
             payload = download_bytes(raw_url)
             origin_sha256 = hashlib.sha256(payload).hexdigest()
             payload = adapt_bbr_patch(payload)
@@ -909,11 +919,11 @@ def materialize_bbr_patches(lock: dict[str, Any], output: pathlib.Path) -> int:
     ports = lock["kernel_features"]["bbr3"]["ports"]
     for kernel_series, port in sorted(ports.items()):
         if port["provider"] == IN_TREE_BBR:
-            continue
+            raise ResolutionError(f"production build requires a BBRv3 port for kernel {kernel_series}")
         origin_url = port["origin_url"]
         origin_commit = port["origin_commit"]
         for patch in port["patches"]:
-            expected_url = github_raw_url(
+            expected_url = repository_raw_url(
                 origin_url, origin_commit, patch["origin_path"]
             )
             if patch.get("raw_url") != expected_url:
@@ -933,13 +943,7 @@ def materialize_bbr_patches(lock: dict[str, Any], output: pathlib.Path) -> int:
                     f"expected {expected}, got {actual}"
                 )
             if "origin_sha256" in patch:
-                # An older lock can already attest to the timer-only bytes.
-                timer_only = rebase_timer_context(payload)
-                payload = (
-                    timer_only
-                    if hashlib.sha256(timer_only).hexdigest() == patch["sha256"]
-                    else adapt_bbr_patch(payload)
-                )
+                payload = adapt_bbr_patch(payload)
             if hashlib.sha256(payload).hexdigest() != patch["sha256"]:
                 raise ResolutionError(
                     f"BBRv3 materialized patch hash mismatch for {patch['origin_path']}"
@@ -1538,7 +1542,7 @@ def validate_lock(
         origin_commit = require_sha1(
             port.get("origin_commit", ""), f"BBRv3 {kernel_series} provider commit"
         )
-        github_repo_slug(origin_url)
+        repository_location(origin_url)
         install_directory = port.get("install_directory", "")
         if not re.fullmatch(
             rf"(?:hack|backport)-{re.escape(kernel_series)}", install_directory
@@ -1564,7 +1568,7 @@ def validate_lock(
             origin_parts = pathlib.PurePosixPath(origin_path)
             if origin_parts.is_absolute() or ".." in origin_parts.parts:
                 raise ResolutionError(f"unsafe BBRv3 origin path: {origin_path!r}")
-            expected_url = github_raw_url(origin_url, origin_commit, origin_path)
+            expected_url = repository_raw_url(origin_url, origin_commit, origin_path)
             if patch.get("raw_url") != expected_url:
                 raise ResolutionError(
                     f"BBRv3 immutable URL mismatch for {kernel_series}/{origin_path}"
@@ -1670,11 +1674,9 @@ def resolve(
         raise ResolutionError("at least one profile is required")
     if len(profiles) != len(set(profiles)):
         raise ResolutionError("profile list contains duplicates")
-    if kernel_channel is not None:
-        try:
-            apply_channel_override({}, kernel_channel)
-        except KernelSelectionError as exc:
-            raise ResolutionError(str(exc)) from exc
+    selection = kernel_channel or "latest"
+    if selection not in {*CHANNEL_VARIABLES, "latest"}:
+        raise ResolutionError(f"unsupported kernel channel: {selection!r}")
     validate_action_refs(sorted((repo_root / ".github/workflows").glob("*.yml")))
 
     geodata_contracts = load_geodata_contracts(repo_root)
@@ -1687,25 +1689,8 @@ def resolve(
     openwrt_ref = next(iter(repo_refs))
     openwrt = resolve_git_ref(openwrt_url, openwrt_ref)
 
-    profile_repository = ProfileRepository(repo_root / "profiles")
-    rendered_configs: dict[str, dict[str, str]] = {}
-    try:
-        with tempfile.TemporaryDirectory(prefix="source-lock-profiles-") as temporary:
-            temporary_root = pathlib.Path(temporary)
-            for profile in profiles:
-                config_path = profile_repository.render_config(
-                    profile, temporary_root / f"{profile}.config"
-                )
-                rendered_configs[profile] = parse_config(config_path)
-                if kernel_channel is not None:
-                    apply_channel_override(
-                        rendered_configs[profile], kernel_channel
-                    )
-    except (ProfileModelError, KernelSelectionError) as exc:
-        raise ResolutionError(str(exc)) from exc
-
     default_feeds_text = download_text(
-        github_raw_url(openwrt_url, openwrt["commit"], "feeds.conf.default")
+        repository_raw_url(openwrt_url, openwrt["commit"], "feeds.conf.default")
     )
     feed_specs = parse_feeds(default_feeds_text, "locked feeds.conf.default")
     custom_specs = parse_feeds(
@@ -1727,7 +1712,7 @@ def resolve(
     for contract in load_source_overlay_contracts(repo_root):
         identifier = contract["id"]
         resolved = resolve_git_ref(contract["url"], contract["requested_ref"])
-        overlay_files = github_tree_files(resolved["url"], resolved["commit"])
+        overlay_files = repository_tree_files(resolved["url"], resolved["commit"])
         missing_sources = []
         for mapping in contract["mappings"]:
             source = mapping["source"]
@@ -1751,21 +1736,34 @@ def resolve(
     kernel_versions: dict[str, dict[str, str]] = {}
     bbr_policy = load_bbr_policy(repo_root)
     provider_snapshots: dict[tuple[str, str], tuple[dict[str, Any], set[str]]] = {}
+    port_candidates: dict[str, Any] = {}
     for profile, env in environments.items():
         target = env["KERNEL_TARGET"]
         makefile = download_text(
-            github_raw_url(
+            repository_raw_url(
                 openwrt_url, openwrt["commit"], f"target/linux/{target}/Makefile"
             )
         )
         try:
-            selected_kernel_channel = selected_channel(rendered_configs[profile])
-            kernel_series = selected_series(makefile, selected_kernel_channel)
+            candidates = channel_candidates(makefile, selection)
         except KernelSelectionError as exc:
             raise ResolutionError(f"profile {profile}: {exc}") from exc
+        for selected_kernel_channel, kernel_series in candidates:
+            if kernel_series not in port_candidates:
+                port_candidates[kernel_series] = resolve_bbr_port(
+                    bbr_policy, kernel_series, provider_snapshots
+                )
+            port = port_candidates[kernel_series]
+            if port["provider"] != IN_TREE_BBR:
+                break
+            checked = ", ".join(f"{item['name']}@{item['commit']}" for item in port["checked_providers"])
+            print(f"{profile}: {selected_kernel_channel} {kernel_series} excluded: "
+                  f"no verified BBRv3 port in {checked}", file=sys.stderr)
+        else:
+            raise ResolutionError(f"{profile}: no native {selection} channel preserves required BBRv3")
         if kernel_series not in kernel_versions:
             kernel_metadata = download_text(
-                github_raw_url(
+                repository_raw_url(
                     openwrt_url,
                     openwrt["commit"],
                     f"include/kernel-{kernel_series}",
@@ -1792,8 +1790,7 @@ def resolve(
             "image_pattern": env["IMAGE_PATTERN"],
         }
         if kernel_series not in ports:
-            ports[kernel_series] = resolve_bbr_port(bbr_policy, kernel_series, provider_snapshots)
-            ports[kernel_series].update(kernel_versions[kernel_series])
+            ports[kernel_series] = port | kernel_versions[kernel_series]
 
     bbr_algorithm = (
         resolve_bbr_algorithm(bbr_policy)
