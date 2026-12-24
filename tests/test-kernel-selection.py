@@ -60,8 +60,8 @@ workflow = (ROOT / ".github/workflows/openwrt-builder.yml").read_text(
     encoding="utf-8"
 )
 assert "kernel_channel:" in workflow
-assert "type: choice\n        options:\n          - stable\n          - testing" in workflow
-assert 'requested_channel="${KERNEL_CHANNEL:-testing}"' in workflow
+assert "type: choice\n        options:\n          - latest\n          - stable\n          - testing" in workflow
+assert 'requested_channel="${KERNEL_CHANNEL:-latest}"' in workflow
 assert '"$PROFILES" "$lock" "$requested_channel"' in workflow
 assert "scripts/kernel_selection.py set-config-channel" in workflow
 assert '"$profile_dir/config.seed" "${kernel_plan[0]}"' in workflow
@@ -72,6 +72,11 @@ expect_error(
 )
 assert MODULE.selected_series(TARGET, "stable") == "6.12"
 assert MODULE.selected_series(TARGET, "testing") == "6.18"
+assert MODULE.channel_candidates(TARGET, "latest") == [("testing", "6.18"), ("stable", "6.12")]
+assert MODULE.channel_candidates("KERNEL_PATCHVER:=6.18\nKERNEL_TESTING_PATCHVER:=6.9", "latest")[0] == ("stable", "6.18")
+assert MODULE.channel_candidates("KERNEL_PATCHVER:=7.3", "latest") == [("stable", "7.3")]
+assert MODULE.channel_candidates("KERNEL_PATCHVER:=7.3\nKERNEL_TESTING_PATCHVER:=7.3", "latest")[0] == ("stable", "7.3")
+expect_error(lambda: MODULE.channel_candidates("KERNEL_PATCHVER:=7.3\nKERNEL_TESTING_PATCHVER:=broken", "latest"), "expected one")
 assert MODULE.kernel_series_symbol("6.18") == "LINUX_6_18"
 expect_error(lambda: MODULE.kernel_series_symbol("6.18.38"), "invalid kernel series")
 expect_error(

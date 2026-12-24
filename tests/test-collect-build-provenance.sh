@@ -338,7 +338,7 @@ lock = json.loads(source.read_text())
 bbr = lock["kernel_features"]["bbr3"]
 bbr["algorithm"] = None
 with mock.patch.object(source_lock, "resolve_git_ref", return_value={"commit": "c" * 40}), \
-     mock.patch.object(source_lock, "github_tree_files", return_value=set()):
+     mock.patch.object(source_lock, "repository_tree_files", return_value=set()):
     native = source_lock.resolve_bbr_port(source_lock.load_bbr_policy(repo), "6.12")
 bbr["ports"]["6.12"] = native | {"version": "6.12.100", "source_sha256": "3" * 64}
 output.write_text(json.dumps(lock))

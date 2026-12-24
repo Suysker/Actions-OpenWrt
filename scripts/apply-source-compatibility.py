@@ -10,6 +10,7 @@ import re
 import sys
 from typing import Any
 
+from profile_model import ProfileModelError, parse_config
 from kernel_selection import KernelSelectionError, kernel_series_symbol
 
 
@@ -610,8 +611,12 @@ def report_key(identifier: str) -> str:
 
 
 def apply_rule(
-    rule: dict[str, Any], openwrt_root: pathlib.Path, kernel_series: str
+    rule: dict[str, Any], openwrt_root: pathlib.Path, kernel_series: str, config: dict[str, str]
 ) -> tuple[str, str]:
+    if rule["operation"] == "kernel-series-config-guard":
+        parent = "CONFIG_" + rule["parent_guard"]
+        if config.get(parent) not in {"y", "m"}:
+            return "not-selected", parent
     path = target_path(openwrt_root, rule["path"])
     if rule["operation"] == "language-standard":
         return apply_language_standard(rule, path)
@@ -625,10 +630,10 @@ def apply_rule(
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 5:
+    if len(argv) != 6:
         print(
             "Usage: apply-source-compatibility.py "
-            "<policy.json> <openwrt-root> <report> <kernel-series>",
+            "<policy.json> <openwrt-root> <report> <kernel-series> <rendered-config.seed>",
             file=sys.stderr,
         )
         return 2
@@ -643,10 +648,11 @@ def main(argv: list[str]) -> int:
         root = openwrt_root.resolve()
         if not root.is_dir():
             raise CompatibilityError(f"OpenWrt root does not exist: {openwrt_root}")
+        config = parse_config(pathlib.Path(argv[5]))
         results = [
-            (rule["id"], *apply_rule(rule, root, kernel_series)) for rule in rules
+            (rule["id"], *apply_rule(rule, root, kernel_series, config)) for rule in rules
         ]
-    except CompatibilityError as exc:
+    except (CompatibilityError, ProfileModelError) as exc:
         print(f"::error::{exc}", file=sys.stderr)
         return 1
 
