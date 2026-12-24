@@ -2,14 +2,6 @@
   "schema": 3,
   "rules": [
     {
-      "id": "libsepol-gnu17",
-      "operation": "language-standard",
-      "path": "package/libs/libsepol/Makefile",
-      "anchor": "include $(INCLUDE_DIR)/package.mk",
-      "line": "TARGET_CFLAGS += -std=gnu17",
-      "standard": "gnu17"
-    },
-    {
       "id": "wol-gnu17",
       "operation": "language-standard",
       "path": "package/lean/wol/Makefile",
