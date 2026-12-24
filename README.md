@@ -5,7 +5,7 @@
 - NanoPi R4S：RK3399、原生 Lean 启动链与网口 IRQ 策略、ARMv8 CRC/crypto、R8168、PWM fan、512 MiB LZ4 zram。
 - N5105 PVE：`x86-64-v2 + mtune=tremont`、squashfs combined EFI、VirtIO NET/SCSI、I225/igc 直通、4 队列与 irqbalance。
 
-两者共用 firewall3/iptables、用户明确固定的 GCC 15、精简应用 allowlist、可选择的 Lean stable/testing kernel channel 和按所选内核自动选择实现的 BBR。仓库不写死 Linux point release：手动构建默认选择 stable，也可以选择 testing；每轮从同一份 Lean master 分别解析目标的 channel/series/version/source hash，并把精确结果写进 source lock。2026-08-02 审计时，两个目标的 stable/testing 分别对应 Linux 6.12/6.18，这只是通道映射证据，不是永久版本常量。当前配置实际使用的通用 package 统一来自每轮锁定的 `openwrt/packages@master`；GMP、PCRE2、F2FS tools、MTD 以及 Lean 缺失的官方 CycloneDX image generator 从同一轮锁定的 OpenWrt 官方 core 窄同步。`libsepol`、旧 `wol` CLI、current `small/tcping`、R4S ZRAM backend guard 和共享 image manifest 只保留经真实构建证明必要的窄语义兼容；系列相关规则只消费本轮 source-lock 的 selected kernel，不固定 point release，不降低全局编译器，也不覆盖整份 Lean 核心文件。完整设计、取舍依据和验收规范见 [构建架构](docs/CON-001-architecture.md)。
+两者共用 firewall3/iptables、用户固定的 GCC 15、精简应用与 BBRv3。手动、定时和本地构建默认按目标分别选择 Lean 原生支持且保留 BBRv3 的最高内核系列；精确 point release、源码哈希及实际 stable/testing 通道在本轮 source lock 记录。当前配置实际使用的通用 package 统一来自每轮锁定的 `openwrt/packages@master`；GMP、PCRE2、F2FS tools、MTD 以及 Lean 缺失的官方 CycloneDX image generator 从同一轮锁定的 OpenWrt 官方 core 窄同步。旧 `wol` CLI、current `small/tcping`、R4S ZRAM backend guard 和共享 image manifest 只保留经真实构建证明必要的窄语义兼容；系列相关规则只消费本轮 source-lock 的 selected kernel，不固定 point release，不降低全局编译器，也不覆盖整份 Lean 核心文件。完整设计、取舍依据和验收规范见 [构建架构](docs/CON-001-architecture.md)。
 
 ## 构建模型
 
@@ -28,7 +28,7 @@
 
 1. 在 GitHub Actions 中选择 `OpenWrt Firmware Build & Release`。
 2. 点击 `Run workflow`。
-3. `kernel_channel` 选择 `stable`（默认，2026-08-02 审计对应 6.12）或 `testing`（当时对应 6.18）；实际 series、point release 和源码 hash 以该次 source lock 为准。
+3. `kernel_channel` 默认 `latest`：分别比较每个目标的 stable、testing；也可显式指定其中一个。显式通道若不能提供受信 BBRv3，直接报错，不静默降级。
 4. 任意分支选择 `profile=all` 都会构建两个平台并发布正式 Release；`r4s` 或 `x86-n5105-pve` 只构建对应 Actions artifact。
 5. 通常把四个版本输入留空，resolver 会选择：
    - 仍受支持的最高 HAProxy LTS 分支最新 patch release；
@@ -58,7 +58,7 @@ profiles/x86-n5105-pve/      N5105 PVE target、CPU flags、硬件包和运行�
 - 会随 Lean 漂移的上游源码语义与对应 profile 放在同一目录的 `semantics.json`：common 只影响共享上游能力，设备文件只影响对应 profile。规则使用动态 `{kernel_series}`/`{kernel_version}` 与语义 glob，不保存某轮 kernel 版本、commit、hash 或 patch 文件名；`target/linux/prepare` 后验证本轮锁定 Lean tree、feeds 和已经应用 patch 的 kernel source。仓库内 rootfs 脚本自身是唯一事实源，不在 semantics 或测试中逐行复述；backport 消失但同等能力已经进入 upstream source 时，可以由同一条 alternatives 合同证明。
 - `scripts/profile_model.py` 是 profile 发现、common/device 合并、env、正负 Kconfig 派生和最终 package 集合判定的唯一实现；`render-profile.sh` 与 `check-profile-contract.sh` 只是薄 CLI。workflow、update checker 与测试都从 profile 目录自动发现集合，没有 R4S/N5105、包名、CPU flags 或网络值分支。
 
-`profiles/common/providers.tsv` 是当前产品重复 package provider 的唯一合同。HAProxy 来自官方 packages；PassWall app 来自 canonical `passwall` feed；MosDNS app/core 来自 `sbwml`；SmartDNS 与 AdGuardHome 来自 `kenzo`；PassWall 依赖按合同在 `xiaorouji` 与 `small` 中唯一选择。真实冲突目录会被精确移除，随后从 source-lock 枚举并重建全部 feed 索引。Geo 数据角色与来源映射只定义在 `profiles/common/geodata-sources.json`：`v2ray-geodata` 同时产出 `v2ray-geoip` 与 `v2ray-geosite`，resolver、validator 和 applicator 共用该合同，把两个 download block 改写成 Loyalsoldier 载荷的当轮精确 tag、URL 与 SHA256。
+`profiles/common/providers.tsv` 是当前产品重复 package provider 的唯一合同。HAProxy 来自官方 packages；PassWall app 来自 canonical `passwall` feed；MosDNS app/core 来自 `sbwml`；SmartDNS 服务端来自官方 `packages`，其 LuCI 应用与 AdGuardHome 来自 `kenzo`；PassWall 依赖按合同在 `xiaorouji` 与 `small` 中唯一选择。真实冲突目录会被精确移除，随后从 source-lock 枚举并重建全部 feed 索引。Geo 数据角色与来源映射只定义在 `profiles/common/geodata-sources.json`：`v2ray-geodata` 同时产出 `v2ray-geoip` 与 `v2ray-geosite`，resolver、validator 和 applicator 共用该合同，把两个 download block 改写成 Loyalsoldier 载荷的当轮精确 tag、URL 与 SHA256。
 
 feed 索引覆盖全部锁定源，但安装阶段只提交当前 profile 的 required package，并由 OpenWrt feeds installer 递归展开 source/build/runtime dependency。未使用应用不会进入 Kconfig，也不会因为它们自身陈旧而扩大维护范围。
 
@@ -81,7 +81,7 @@ feed 索引覆盖全部锁定源，但安装阶段只提交当前 profile 的 re
 
 AdGuardHome、MosDNS、SmartDNS、dnsmasq-full 和 PassWall 都会被编译，但 DNS 端口、上游、缓存、规则、节点、订阅和凭据是用户常用的设备运行时配置，不烘焙进两台设备共用的镜像。它们应按设备实际 UCI/YAML、socket、iptables redirect 和完整查询链验收。
 
-PassWall 在关闭 DNS 劫持并复用系统 dnsmasq 时会通过 UCI `addnmount` 声明生成规则目录。common patch 让 Lean 的 dnsmasq init 把存在的目录纳入只读 procd jail mount，并忽略已经消失的临时路径；PassWall feed 补丁在启停和 DNS 模式切换时先清理旧声明、只登记真实存在的目录，同时让 `ipt2socks` 绑定 `0.0.0.0`/`::` 并使用两个 worker。Kenzo feed 补丁让 AdGuardHome redirect 按 LAN 入接口覆盖 IPv4/IPv6 TCP/UDP 53，在 mangle 阶段阻止 PassWall TPROXY 抢先接管 DNS，并在同一生命周期内把路由器默认 resolver 发往 IPv4/IPv6 loopback 53 的查询汇聚到同一 AdGuard 端口，不维护第二个隐藏开关；规则变更使用进程锁串行化，清理时会删净历史重复项。Kenzo 的 SmartDNS package patch 还会在启动脚本追加隐式 loopback 监听前先去重，避免显式 `bind_device_name='lo'` 生成两组相同 UDP/TCP bind。这些补丁不写入设备运行时 UCI/YAML 中的 DNS 上游、监听端口、过滤规则或代理节点；无环配置前提与迁移顺序见架构文档 10.2.1。
+PassWall 在关闭 DNS 劫持并复用系统 dnsmasq 时会通过 UCI `addnmount` 声明生成规则目录。common patch 让 Lean 的 dnsmasq init 把存在的目录纳入只读 procd jail mount，并忽略已经消失的临时路径；PassWall feed 补丁在启停和 DNS 模式切换时先清理旧声明、只登记真实存在的目录。ipt2socks 的双栈监听和线程参数沿用 PassWall 与 ipt2socks 上游默认值。Kenzo feed 补丁让 AdGuardHome redirect 按 LAN 入接口覆盖 IPv4/IPv6 TCP/UDP 53，在 mangle 阶段阻止 PassWall TPROXY 抢先接管 DNS，并在同一生命周期内把路由器默认 resolver 发往 IPv4/IPv6 loopback 53 的查询汇聚到同一 AdGuard 端口，不维护第二个隐藏开关；规则变更使用进程锁串行化，清理时会删净历史重复项。官方 packages feed 上的 SmartDNS package patch 还会在启动脚本追加隐式 loopback 监听前先去重，避免显式 `bind_device_name='lo'` 生成两组相同 UDP/TCP bind。这些补丁不写入设备运行时 UCI/YAML 中的 DNS 上游、监听端口、过滤规则或代理节点；无环配置前提与迁移顺序见架构文档 10.2.1。
 
 PassWall 自行生成并管理 HAProxy 实例；common factory defaults 禁用官方 HAProxy 软件包自带的示例服务，避免无用途地在所有接口开放 `60000/tcp`。PassWall HAProxy 的运行时健康检查 URL 必须覆盖实际要保障的目标能力，不能用一个更宽松、与故障站点无关的探针替代。实际 AdGuardHome 由其 LuCI 集成服务管理。
 
@@ -89,7 +89,7 @@ BBRv3 同时适用于本机 IPv4 TCP 与 IPv6 TCP。Linux 的 IPv6 TCP socket �
 
 Lean 会通过 `CONFIG_MODULE_STRIPPED` 剥离普通 `MODULE_VERSION`。构建保留这项全局体积优化，只在本轮 BBRv3 provider 仍使用该宏时自动安装一个单行 companion，以 direct `MODULE_INFO` 保留 BBRv3 的 `version=3`；若上游已经处理则自动跳过。随后对构建树中每一份 `tcp_bbr.ko` 直接读取 `.modinfo`，不会仅凭源码文本判定成功。
 
-PPP TX scatter-gather 同样按 selected kernel 能力处理：若 Lean 的所选 patch stack 已完整提供则直接使用；当前 stable 6.12 缺失时安装基于 Linux 上游提交 `42fcb213` 的窄适配补丁；只检测到部分语义、缺少 `direct_xmit` 前置补丁或遇到尚无适配的旧 series 时均立即终止。最终仍检查 prepared kernel source，不能用“补丁文件存在”代替功能验证。
+PPP TX scatter-gather 随 Lean 内核继承，不为旧系列强加私有回移。PPP/PPPoE 基础功能和既有的 GRO/GSO 合同不变。
 
 ## N5105 PVE 前置条件
 
@@ -152,10 +152,10 @@ Breaking changes：
 - `profiles/x86` 和 workflow 输入 `x86` 已改名为 `x86-n5105-pve`，没有兼容别名。
 - workflow 的 `profile` 输入由静态下拉框改为字符串：填 `all` 或任一 `profiles/<device>` 目录名；matrix、update checker、静态检查和 Release 聚合均自动发现目录，不再维护第二份 profile 名单。
 - source lock 当前为 schema 5，profile 内完整记录 selected kernel channel/target/series/version/source hash；Action 执行身份不属于 source lock，feeds/source overlays/kernel/BBRv3 等消费者统一通过 `source_lock.py` 解释。其他 schema 的 incoming lock 需重新运行 resolver，设备配置与 sysupgrade 行为不受影响。
-- 手动 workflow 通过 `kernel_channel` 共同选择 Lean stable/testing channel，默认 stable；本地 resolver 省略该参数时沿用 common seed 的 testing 默认，自动 update 直接消费自己生成并锁定的通道。任何路径都不永久写死 6.12、6.18 或 point release；`patchsets/common/kernel/bbr3-sources.json` 只保存 provider 策略，每轮自动解析与目标 series 匹配的最新可信 BBRv3 port、物化并锁定 commit/hash。确认没有匹配的可信 port 时，使用选定内核自带的 BBR，并在 source lock 记录查询证据；网络、哈希和补丁应用错误仍阻断构建，内核通道保持原样。
+- 所有入口在同一 resolver 选内核。`latest` 只比较锁定 Lean target 原生提供的系列，数值最高优先、同版本优先 stable。没有可信 BBRv3 port 的候选会列出排除原因；无合格候选、来源访问/校验异常、严格应用失败或任一成品验证失败都不发布，不替换为内核旧版 BBR。
 - GitHub 官方复用 Actions 直接使用 `actions/*@main`，按用户选择追踪最新默认分支；任何上游 runtime/行为不兼容会使门禁直接失败。
 - 自动构建改为每日轻量检查、每周一完整构建、重大兼容变化提前构建；旧 `0 */18 * * *` 实际是每天 00:00/18:00 UTC 两次，不是滑动 18 小时。跨 run 的 `dl`/ccache 不再上传，成功中转 artifact 为 1 天兜底并在发布前删除，失败 diagnostics 保留 7 天，最近 6 个正式 Release 保持不变。
-- `diy-part2.sh` 不做可变 release 查询、服务策略修改或 `PKG_HASH:=skip`；它只应用 source lock 中已经验证的 metadata。PassWall 与 Kenzo 的窄修复均位于独立 feed patchset，由 patch applicator 在各自锁定 Git 工作树中 clean-apply、记录 hash，并在上游语义漂移时失败。
+- `diy-part2.sh` 不做可变 release 查询、服务策略修改或 `PKG_HASH:=skip`；它只应用 source lock 中已经验证的 metadata。PassWall、Kenzo 与官方 packages 的窄修复均位于独立 feed patchset，由 patch applicator 在各自锁定 Git 工作树中 clean-apply、记录 hash，并在上游语义漂移时失败。
 - 正式 Release 必须由同一 source lock 下两台设备同时通过；任意分支的 `all` 都发布，单 profile 仅提供 Actions artifact。
 
 ## Credits
@@ -165,6 +165,7 @@ Breaking changes：
 - [sbwml/builder](https://github.com/sbwml/builder)
 - [sbwml/r4s_build_script](https://github.com/sbwml/r4s_build_script)
 - [CachyOS/kernel-patches](https://github.com/CachyOS/kernel-patches)
+- [XanMod 官方内核移植](https://gitlab.com/xanmod/linux-patches)
 - [google/bbr](https://github.com/google/bbr)
 
 ## License
