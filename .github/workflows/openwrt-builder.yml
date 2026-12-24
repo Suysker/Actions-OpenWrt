@@ -9,11 +9,12 @@ on:
         default: all
         type: string
       kernel_channel:
-        description: Lean kernel channel; stable is currently 6.12, testing is currently 6.18
+        description: Newest native kernel per target preserving BBRv3, or a specific Lean channel
         required: true
-        default: stable
+        default: latest
         type: choice
         options:
+          - latest
           - stable
           - testing
       haproxy_version:
@@ -119,7 +120,7 @@ jobs:
               exit 1
             }
           else
-            requested_channel="${KERNEL_CHANNEL:-testing}"
+            requested_channel="${KERNEL_CHANNEL:-latest}"
             bash scripts/resolve-source-lock.sh resolve \
               "$PROFILES" "$lock" "$requested_channel"
           fi
@@ -268,7 +269,8 @@ jobs:
           bash "$GITHUB_WORKSPACE/diy-part2.sh" \
             "$SOURCE_LOCK" "$GITHUB_WORKSPACE/artifact-override-report.json"
           bash "$GITHUB_WORKSPACE/scripts/apply-profile-patches.sh" \
-            "$PROFILE" "$OPENWRT_ROOT" "$SOURCE_LOCK" "$GITHUB_WORKSPACE/patch-report.txt"
+            "$PROFILE" "$OPENWRT_ROOT" "$SOURCE_LOCK" "$GITHUB_WORKSPACE/patch-report.txt" \
+            "$GITHUB_WORKSPACE/profile-input/config.seed"
 
       - name: Install Profile Configuration and Root Filesystem
         shell: bash
