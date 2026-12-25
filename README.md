@@ -128,12 +128,12 @@ while IFS= read -r profile; do
 done < <(bash scripts/render-profile.sh list)
 ```
 
-真实 resolver（会访问上游并下载受控 release 做 hash 验证）：
+真实 resolver（会访问上游并下载受控 release 做 hash 验证）：默认使用 `latest`，按设备选择最新兼容内核。仅在有意诊断或限制通道时显式传 `stable` / `testing`；复现历史版本应使用该 Release 附带的原始 `source-lock.json`，而非重新解析浮动输入。
 
 ```sh
 profiles="$(bash scripts/render-profile.sh list | paste -sd, -)"
 bash scripts/resolve-source-lock.sh resolve \
-  "$profiles" /tmp/source-input/source-lock.json stable
+  "$profiles" /tmp/source-input/source-lock.json latest
 bash scripts/resolve-source-lock.sh materialize \
   /tmp/source-input/source-lock.json /tmp/source-input
 bash scripts/resolve-source-lock.sh digest /tmp/source-input/source-lock.json
