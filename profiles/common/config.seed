@@ -23,6 +23,7 @@ CONFIG_REPRODUCIBLE_DEBUG_INFO=y
 # CONFIG_PACKAGE_dnsmasq is not set
 
 # Shared proxy feature policy.
+# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Hysteria is not set
 # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_ShadowsocksR_Libev_Client is not set
 # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_ShadowsocksR_Libev_Server is not set
 # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Libev_Client is not set

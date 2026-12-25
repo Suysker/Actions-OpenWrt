@@ -21,7 +21,7 @@ mkdir -p "$lock_dir/bbr3/6.12" \
   "$openwrt/package/network/config/firewall/files" \
   "$openwrt/package/network/services/dnsmasq/files" \
   "$openwrt/package/libs/libsepol" \
-  "$openwrt/package/lean/wol" \
+  "$openwrt/feeds/sbwml/luci-app-mosdns/root/etc/config" \
   "$openwrt/feeds/small/tcping" \
   "$openwrt/include" \
   "$openwrt/scripts/openwrt-sbom" \
@@ -181,10 +181,9 @@ include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/host-build.mk
 EOF
 cp "$openwrt/package/libs/libsepol/Makefile" "$tmpdir/libsepol.mk.orig"
-cat > "$openwrt/package/lean/wol/Makefile" <<'EOF'
-include $(TOPDIR)/rules.mk
-PKG_NAME:=wol
-include $(INCLUDE_DIR)/package.mk
+cat > "$openwrt/feeds/sbwml/luci-app-mosdns/root/etc/config/mosdns" <<'EOF'
+config mosdns 'config'
+	option geoip_type 'geoip-only-cn-private'
 EOF
 cat > "$openwrt/package/network/services/dnsmasq/files/dnsmasq.init" <<'EOF'
 append_addnhosts() {
@@ -537,11 +536,7 @@ module_version_patch="$openwrt/target/linux/generic/hack-6.12/996-bbrv3-module-v
   sha256sum "$repo_root/patchsets/common/kernel/bbr3-module-version.patch" | awk '{print $1}'
 )" ]
 cmp "$tmpdir/libsepol.mk.orig" "$openwrt/package/libs/libsepol/Makefile"
-grep -Fxq 'TARGET_CFLAGS += -std=gnu17' "$openwrt/package/lean/wol/Makefile"
-if grep -Eq '^PKG_(VERSION|HASH):=' "$openwrt/package/lean/wol/Makefile"; then
-  echo "wol compatibility fixture unexpectedly depends on version/hash fields" >&2
-  exit 1
-fi
+grep -Fq "option geoip_type 'geoip'" "$openwrt/feeds/sbwml/luci-app-mosdns/root/etc/config/mosdns"
 grep -Fqx 'append_addnmount() {' \
   "$openwrt/package/network/services/dnsmasq/files/dnsmasq.init"
 grep -Fqx $'\t[ -e "$1" ] || return 0' \
@@ -679,8 +674,7 @@ if grep -Eq '^PKG_(VERSION|HASH):=' "$openwrt/feeds/small/tcping/Makefile"; then
   echo "tcping compatibility fixture unexpectedly depends on version/hash fields" >&2
   exit 1
 fi
-grep -qx 'source_compatibility_wol_gnu17_status=inserted' "$report"
-grep -qx 'source_compatibility_wol_gnu17_detail=gnu17' "$report"
+grep -qx 'source_compatibility_mosdns_full_geoip_default_status=inserted' "$report"
 grep -qx 'source_compatibility_tcping_target_make_environment_status=inserted' "$report"
 grep -qx 'source_compatibility_tcping_target_make_environment_detail=$(TARGET_CONFIGURE_OPTS)' "$report"
 grep -qx 'source_compatibility_zram_selected_kernel_backend_status=upstream' "$report"
@@ -711,6 +705,23 @@ grep -qx 'assertion_module_version_metadata=retained' "$report"
 # and the explicitly selected offload package match. Use the real layer parser.
 xdir="$tmpdir/x86-input"
 mkdir -p "$xdir" "$openwrt/target/linux/x86" "$openwrt/target/linux/generic/hack-7.3"
+python3 - "$repo_root/patchsets/x86-n5105-pve/linux-7.3-xt-flowoffload.patch" \
+  "$openwrt/target/linux/generic/hack-7.3/650-netfilter-add-xt_FLOWOFFLOAD-target.patch" <<'PYFLOW'
+import pathlib, re, sys
+outer, fixture = map(pathlib.Path, sys.argv[1:])
+inner = [line[1:] for line in outer.read_text().splitlines()
+         if line.startswith("+") and not line.startswith("+++ ")]
+old = []
+for line in inner:
+    match = re.match(r"@@ -(\d+),\d+ \+\d+,\d+ @@", line)
+    if match:
+        old.extend(["/* fixture gap */"] * (int(match[1]) - 1 - len(old)))
+    elif line.startswith((" ", "-")) and not line.startswith("--- "):
+        old.append(line[1:])
+target = "net/netfilter/xt_FLOWOFFLOAD.c"
+fixture.write_text("--- /dev/null\n+++ b/" + target + "\n@@ -0,0 +1," + str(len(old)) + " @@\n" +
+                   "".join("+" + line + "\n" for line in old))
+PYFLOW
 cp -r "$lock_dir/bbr3" "$xdir/"
 cp -r "$xdir/bbr3/6.12" "$xdir/bbr3/7.3"
 for series in 6.12 7.3; do
@@ -730,6 +741,21 @@ PYX
 done
 grep -q '^skipped_device=linux-7.3-xt-flowoffload.patch' "$xdir/6.12.report"
 grep -q '^applied_device=linux-7.3-xt-flowoffload.patch' "$xdir/7.3.report"
+# Simulate upstream adopting the fix; use the already materialized inner
+# patch as a distinct native stack entry and ensure the local copy is removed.
+hack="$openwrt/target/linux/generic/hack-7.3"
+cp "$hack/650-zz-xt-flowoffload-path-context.patch" "$hack/650-zy-native-api.patch"
+bash "$repo_root/scripts/apply-profile-patches.sh" x86-n5105-pve "$openwrt" "$xdir/source-lock.json" "$xdir/native.report" "$x86_seed"
+grep -qx 'skipped_device=linux-7.3-xt-flowoffload.patch upstream-equivalent' "$xdir/native.report"
+[ ! -e "$hack/650-zz-xt-flowoffload-path-context.patch" ]
+# Unknown source layout must fail, not silently skip.
+sed -i 's/dev_fill_forward_path(dev, ha, stack)/unknown_forward_path(dev, ha, stack)/' "$hack/650-netfilter-add-xt_FLOWOFFLOAD-target.patch"
+rm "$hack/650-zy-native-api.patch"
+if bash "$repo_root/scripts/apply-profile-patches.sh" x86-n5105-pve "$openwrt" "$xdir/source-lock.json" "$xdir/drift.report" "$x86_seed" >"$xdir/drift.log" 2>&1; then
+  echo "unknown upstream FLOWOFFLOAD API accepted" >&2; exit 1
+fi
+grep -q 'neither compatible nor already fixed' "$xdir/drift.log"
+
 # The same semantic rule extends whatever selected kernel series the lock
 # provides; neither the policy nor the implementation enumerates 6.18.
 # An unselected feature must not read or mutate its source.
@@ -778,9 +804,8 @@ second_report="$tmpdir/patch-report-second.txt"
 bash "$repo_root/scripts/apply-profile-patches.sh" \
   r4s "$openwrt" "$lock_dir/source-lock.json" "$second_report" "$seed"
 cmp "$tmpdir/libsepol.mk.orig" "$openwrt/package/libs/libsepol/Makefile"
-[ "$(grep -Fxc 'TARGET_CFLAGS += -std=gnu17' "$openwrt/package/lean/wol/Makefile")" -eq 1 ]
 [ "$(grep -Fo '$(TARGET_CONFIGURE_OPTS)' "$openwrt/feeds/small/tcping/Makefile" | wc -l)" -eq 1 ]
-grep -qx 'source_compatibility_wol_gnu17_status=upstream' "$second_report"
+grep -qx 'source_compatibility_mosdns_full_geoip_default_status=upstream' "$second_report"
 grep -qx 'source_compatibility_tcping_target_make_environment_status=upstream' "$second_report"
 grep -qx 'source_compatibility_zram_selected_kernel_backend_status=upstream' "$second_report"
 grep -qx 'source_compatibility_image_cyclonedx_sbom_status=upstream' "$second_report"

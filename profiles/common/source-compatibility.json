@@ -2,12 +2,11 @@
   "schema": 3,
   "rules": [
     {
-      "id": "wol-gnu17",
-      "operation": "language-standard",
-      "path": "package/lean/wol/Makefile",
-      "anchor": "include $(INCLUDE_DIR)/package.mk",
-      "line": "TARGET_CFLAGS += -std=gnu17",
-      "standard": "gnu17"
+      "id": "mosdns-full-geoip-default",
+      "operation": "package-default-line",
+      "path": "feeds/sbwml/luci-app-mosdns/root/etc/config/mosdns",
+      "before": "option geoip_type 'geoip-only-cn-private'",
+      "after": "option geoip_type 'geoip'"
     },
     {
       "id": "tcping-target-make-environment",

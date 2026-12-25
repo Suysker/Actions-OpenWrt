@@ -13,7 +13,6 @@ v2dat	v2dat	feeds/small/v2dat/Makefile	feeds/sbwml/v2dat
 chinadns-ng	chinadns-ng	feeds/xiaorouji/chinadns-ng/Makefile	feeds/small/chinadns-ng
 dns2socks	dns2socks	feeds/small/dns2socks/Makefile	feeds/xiaorouji/dns2socks
 geoview	geoview	feeds/xiaorouji/geoview/Makefile	feeds/small/geoview
-hysteria	hysteria	feeds/xiaorouji/hysteria/Makefile	feeds/small/hysteria
 ipt2socks	ipt2socks	feeds/xiaorouji/ipt2socks/Makefile	feeds/small/ipt2socks
 microsocks	microsocks	feeds/xiaorouji/microsocks/Makefile	feeds/small/microsocks,feeds/packages/net/microsocks
 tcping	tcping	feeds/small/tcping/Makefile	feeds/xiaorouji/tcping

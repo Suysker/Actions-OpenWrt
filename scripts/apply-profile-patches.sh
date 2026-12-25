@@ -102,6 +102,18 @@ apply_series() {
         printf 'skipped_%s=%s requires:%s,%s\n' "$layer" "$patch_name" "$selected_series" "$symbol" >> "$report"
         continue
       fi
+      local nested_state
+      nested_state="$(python3 "$repo_root/scripts/kernel_patch.py" nested-state "$patch_path" \
+        --kernel-root "$worktree" --series "$kernel_series")" || return 1
+      if [ "$nested_state" = upstream ]; then
+        # A source tree normally starts clean; if a prior invocation installed
+        # this exact patch, remove only that known addition.
+        if git -C "$worktree" apply --reverse --check "$patch_path" >/dev/null 2>&1; then
+          git -C "$worktree" apply --reverse "$patch_path"
+        fi
+        printf 'skipped_%s=%s upstream-equivalent\n' "$layer" "$patch_name" >> "$report"
+        continue
+      fi
     fi
     if git -C "$worktree" apply --check "$patch_path" >/dev/null 2>&1; then
       git -C "$worktree" apply "$patch_path"

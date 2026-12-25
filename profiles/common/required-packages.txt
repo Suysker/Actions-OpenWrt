@@ -34,6 +34,7 @@ package:iptables-mod-iprange
 package:iptables-mod-socket
 package:iptables-mod-tproxy
 package:ip6tables
+package:kmod-ipt-nat6
 package:kmod-ipt-fullconenat
 package:kmod-ipt-offload
 package:kmod-tun
@@ -43,7 +44,6 @@ package:ppp
 package:ppp-mod-pppoe
 package:odhcp6c
 package:odhcpd-ipv6only
-package:ipv6helper
 package:e2fsprogs
 package:mkf2fs
 package:miniupnpd-iptables
@@ -52,12 +52,10 @@ package:ethtool
 package:luci-app-passwall
 config:CONFIG_PACKAGE_luci-app-passwall_Iptables_Transparent_Proxy
 config:CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Haproxy
-config:CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Hysteria
 config:CONFIG_PACKAGE_luci-app-passwall_INCLUDE_V2ray_Geodata
 config:CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Geoview
 config:CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray
 package:haproxy
-package:hysteria
 package:xray-core
 package:geoview
 package:v2ray-geoip
@@ -77,13 +75,10 @@ package:ddns-go
 package:luci-app-nlbwmon
 package:nlbwmon
 package:luci-app-arpbind
-package:luci-app-autoreboot
-package:luci-app-ramfree
 package:luci-app-ttyd
 package:ttyd
 package:luci-app-upnp
 package:luci-app-wol
-package:wol
 package:etherwake
 
 package:coremark

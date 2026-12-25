@@ -5,7 +5,7 @@
 - NanoPi R4S：RK3399、原生 Lean 启动链与网口 IRQ 策略、ARMv8 CRC/crypto、R8168、PWM fan、512 MiB LZ4 zram。
 - N5105 PVE：`x86-64-v2 + mtune=tremont`、squashfs combined EFI、VirtIO NET/SCSI、I225/igc 直通、4 队列与 irqbalance。
 
-两者共用 firewall3/iptables、用户固定的 GCC 15、精简应用与 BBRv3。手动、定时和本地构建默认按目标分别选择 Lean 原生支持且保留 BBRv3 的最高内核系列；精确 point release、源码哈希及实际 stable/testing 通道在本轮 source lock 记录。当前配置实际使用的通用 package 统一来自每轮锁定的 `openwrt/packages@master`；GMP、PCRE2、F2FS tools、MTD 以及 Lean 缺失的官方 CycloneDX image generator 从同一轮锁定的 OpenWrt 官方 core 窄同步。旧 `wol` CLI、current `small/tcping`、R4S ZRAM backend guard 和共享 image manifest 只保留经真实构建证明必要的窄语义兼容；系列相关规则只消费本轮 source-lock 的 selected kernel，不固定 point release，不降低全局编译器，也不覆盖整份 Lean 核心文件。完整设计、取舍依据和验收规范见 [构建架构](docs/CON-001-architecture.md)。
+两者共用 firewall3/iptables、用户固定的 GCC 15、精简应用与 BBR（有可信移植时使用 BBRv3）。手动、定时和本地构建默认按目标分别选择 Lean 原生支持的最高内核系列；精确 point release、源码哈希及实际 stable/testing 通道在本轮 source lock 记录。当前配置实际使用的通用 package 统一来自每轮锁定的 `openwrt/packages@master`；GMP、PCRE2、F2FS tools、MTD 以及 Lean 缺失的官方 CycloneDX image generator 从同一轮锁定的 OpenWrt 官方 core 窄同步。旧 `wol` CLI、current `small/tcping`、R4S ZRAM backend guard 和共享 image manifest 只保留经真实构建证明必要的窄语义兼容；系列相关规则只消费本轮 source-lock 的 selected kernel，不固定 point release，不降低全局编译器，也不覆盖整份 Lean 核心文件。完整设计、取舍依据和验收规范见 [构建架构](docs/CON-001-architecture.md)。
 
 ## 构建模型
 
@@ -28,7 +28,7 @@
 
 1. 在 GitHub Actions 中选择 `OpenWrt Firmware Build & Release`。
 2. 点击 `Run workflow`。
-3. `kernel_channel` 默认 `latest`：分别比较每个目标的 stable、testing；也可显式指定其中一个。显式通道若不能提供受信 BBRv3，直接报错，不静默降级。
+3. `kernel_channel` 默认 `latest`：分别比较每个目标的 stable、testing；也可显式指定其中一个。所选内核确认不存在可信 BBRv3 移植才使用原生 BBR；来源访问、校验或应用异常必须失败。
 4. 任意分支选择 `profile=all` 都会构建两个平台并发布正式 Release；`r4s` 或 `x86-n5105-pve` 只构建对应 Actions artifact。
 5. 通常把四个版本输入留空，resolver 会选择：
    - 仍受支持的最高 HAProxy LTS 分支最新 patch release；
@@ -66,7 +66,9 @@ feed 索引覆盖全部锁定源，但安装阶段只提交当前 profile 的 re
 
 ## 固件内容与边界
 
-共同应用包括 LuCI、PassWall（Xray/Hysteria/HAProxy/geodata）、MosDNS、SmartDNS、AdGuardHome、ddns-go、nlbwmon、ARP 绑定、自动重启、内存释放、ttyd、iptables UPnP、WOL、CoreMark、htop、lsof 和 SFTP server。
+共同应用包括 LuCI、PassWall（Xray（含 Hysteria2）/HAProxy/geodata）、MosDNS、SmartDNS、AdGuardHome、ddns-go、nlbwmon、ARP 绑定、ttyd、iptables UPnP、WOL、CoreMark、htop、lsof 和 SFTP server。
+
+MosDNS 出厂 GeoIP 默认采用完整版（geoip），与编译阶段 GeoIP 数据一致；保留用户已有 UCI 配置。IPv6 保留原生双栈、DHCPv6/RA 与 NAT6，取消 ipv6helper 集合包及无需求的 6in4 隧道。网络唤醒保留 LuCI 与 etherwake，取消重复 wol CLI。
 
 明确排除 default-settings、Docker、Samba、旧 DDNS scripts、VLMCS、VSFTP、OpenList、qBittorrent、ZeroTier、HomeProxy、Nikki、Mihomo、SSR Plus、firewall4/nftables、TurboACC、natflow、SFE 和第二套 BBR package provider 等不在需求内的组件。
 
@@ -145,14 +147,14 @@ GitHub build 还会执行两次 `make defconfig` 及 forbidden 子选项收敛�
 
 每个平台的事务 artifact 包含固件、原始 manifest/buildinfo/SBOM、规范化的 `openwrt-sha256sums`、source lock、最终 `.config`、单一 `build-provenance.json` 和覆盖整个目录的 `SHA256SUMS`。它只用于同一 run 内聚合，兜底保留 1 天，并在正式 Release 回下载复验后立即删除；不再保留只有大小写区别、会使 Windows 解压冲突的文件名。
 
-正式 Release 只展示两个可直接刷写的专业命名镜像、每平台一个 `-full.tar.gz` 完整包，以及 `release-index.json`、`source-lock.json` 和顶层 `SHA256SUMS`。完整包保留全部 provenance 和原始产物；发布前会从 GitHub 回下载并重建两套交付目录，证明直接镜像与包内原件一致后复用同一 verifier。
+正式 Release 只展示两个可直接刷写的专业命名镜像、每平台一个 `-metadata.tar.gz` 构建资料包，以及 `release-index.json`、`source-lock.json` 和顶层 `SHA256SUMS`。资料包保留编译配置、manifest、SBOM、source lock、provenance 与校验文件，不重复包含主镜像或无关的独立 rootfs/kernel。发布前回下载，将直接镜像还原至原名并与资料包组合成两套交付目录，复用同一 verifier。旧版本按对应历史源码复验。
 
 Breaking changes：
 
 - `profiles/x86` 和 workflow 输入 `x86` 已改名为 `x86-n5105-pve`，没有兼容别名。
 - workflow 的 `profile` 输入由静态下拉框改为字符串：填 `all` 或任一 `profiles/<device>` 目录名；matrix、update checker、静态检查和 Release 聚合均自动发现目录，不再维护第二份 profile 名单。
 - source lock 当前为 schema 5，profile 内完整记录 selected kernel channel/target/series/version/source hash；Action 执行身份不属于 source lock，feeds/source overlays/kernel/BBRv3 等消费者统一通过 `source_lock.py` 解释。其他 schema 的 incoming lock 需重新运行 resolver，设备配置与 sysupgrade 行为不受影响。
-- 所有入口在同一 resolver 选内核。`latest` 只比较锁定 Lean target 原生提供的系列，数值最高优先、同版本优先 stable。没有可信 BBRv3 port 的候选会列出排除原因；无合格候选、来源访问/校验异常、严格应用失败或任一成品验证失败都不发布，不替换为内核旧版 BBR。
+- 所有入口在同一 resolver 选内核。`latest` 只比较锁定 Lean target 原生提供的系列，数值最高优先、同版本优先 stable。先选内核，再核对可信 BBRv3 port；全部可信来源均确认不存在对应移植时，在 lock 中记录缺失证据并用原生 BBR。来源访问/校验异常、严格应用失败或任一成品验证失败均不发布。
 - GitHub 官方复用 Actions 直接使用 `actions/*@main`，按用户选择追踪最新默认分支；任何上游 runtime/行为不兼容会使门禁直接失败。
 - 自动构建改为每日轻量检查、每周一完整构建、重大兼容变化提前构建；旧 `0 */18 * * *` 实际是每天 00:00/18:00 UTC 两次，不是滑动 18 小时。跨 run 的 `dl`/ccache 不再上传，成功中转 artifact 为 1 天兜底并在发布前删除，失败 diagnostics 保留 7 天，最近 6 个正式 Release 保持不变。
 - `diy-part2.sh` 不做可变 release 查询、服务策略修改或 `PKG_HASH:=skip`；它只应用 source lock 中已经验证的 metadata。PassWall、Kenzo 与官方 packages 的窄修复均位于独立 feed patchset，由 patch applicator 在各自锁定 Git 工作树中 clean-apply、记录 hash，并在上游语义漂移时失败。

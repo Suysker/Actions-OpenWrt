@@ -919,7 +919,7 @@ def materialize_bbr_patches(lock: dict[str, Any], output: pathlib.Path) -> int:
     ports = lock["kernel_features"]["bbr3"]["ports"]
     for kernel_series, port in sorted(ports.items()):
         if port["provider"] == IN_TREE_BBR:
-            raise ResolutionError(f"production build requires a BBRv3 port for kernel {kernel_series}")
+            continue
         origin_url = port["origin_url"]
         origin_commit = port["origin_commit"]
         for patch in port["patches"]:
@@ -1748,19 +1748,16 @@ def resolve(
             candidates = channel_candidates(makefile, selection)
         except KernelSelectionError as exc:
             raise ResolutionError(f"profile {profile}: {exc}") from exc
-        for selected_kernel_channel, kernel_series in candidates:
-            if kernel_series not in port_candidates:
-                port_candidates[kernel_series] = resolve_bbr_port(
-                    bbr_policy, kernel_series, provider_snapshots
-                )
-            port = port_candidates[kernel_series]
-            if port["provider"] != IN_TREE_BBR:
-                break
+        selected_kernel_channel, kernel_series = candidates[0]
+        if kernel_series not in port_candidates:
+            port_candidates[kernel_series] = resolve_bbr_port(
+                bbr_policy, kernel_series, provider_snapshots
+            )
+        port = port_candidates[kernel_series]
+        if port["provider"] == IN_TREE_BBR:
             checked = ", ".join(f"{item['name']}@{item['commit']}" for item in port["checked_providers"])
-            print(f"{profile}: {selected_kernel_channel} {kernel_series} excluded: "
-                  f"no verified BBRv3 port in {checked}", file=sys.stderr)
-        else:
-            raise ResolutionError(f"{profile}: no native {selection} channel preserves required BBRv3")
+            print(f"{profile}: {selected_kernel_channel} {kernel_series} uses in-tree BBR: "
+                  f"no matching trusted port in {checked}", file=sys.stderr)
         if kernel_series not in kernel_versions:
             kernel_metadata = download_text(
                 repository_raw_url(

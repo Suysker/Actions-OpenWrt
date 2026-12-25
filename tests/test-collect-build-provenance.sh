@@ -76,7 +76,7 @@ lock["profiles"] = {
         "kernel_version": "6.12.100",
         "kernel_source_sha256": "3" * 64,
         "target_check_regex": "^CONFIG_TARGET_fixture=y$",
-        "image_pattern": "fixture-*.img.gz",
+        "image_pattern": "fixture-sysupgrade.img.gz",
     }
 }
 lock["profile_digests"] = {"fixture": "sha256:" + "6" * 64}
@@ -148,6 +148,8 @@ import sys
 
 pathlib.Path(sys.argv[1]).write_bytes(gzip.compress(os.urandom(2 * 1024 * 1024), mtime=0))
 PY
+printf "unused kernel\n" > "$target/kernel.bin"
+printf "unused rootfs\n" > "$target/fixture-rootfs.img.gz"
 (
   cd "$target"
   find . -maxdepth 1 -type f ! -name sha256sums -printf '%P\0' |
@@ -167,6 +169,9 @@ bash "$repo_root/scripts/collect-build-provenance.sh" \
 [ ! -e "$output/runner-report.txt" ]
 [ ! -e "$output/sha256sums" ]
 [ -s "$output/openwrt-sha256sums" ]
+[ ! -e "$output/kernel.bin" ]
+[ ! -e "$output/fixture-rootfs.img.gz" ]
+! grep -Eq 'kernel.bin|rootfs.img.gz' "$output/openwrt-sha256sums"
 (
   cd "$output"
   sha256sum -c SHA256SUMS
@@ -222,6 +227,7 @@ PROFILE_ROOT_OVERRIDE="$profiles" \
 # gate specifically (rather than being rejected by the generic file hash gate).
 cp "$output/fixture.manifest" "$temporary/good.manifest"
 cp "$output/SHA256SUMS" "$temporary/good.sums"
+cp "$output/openwrt-sha256sums" "$temporary/good.upstream.sums"
 for bad in old mixed missing duplicate; do
   case "$bad" in
     old) sed 's/2026-11-05-93b05e0b-2/2025-10-03-ebb92e6b-1/g' ;;
@@ -229,7 +235,8 @@ for bad in old mixed missing duplicate; do
     missing) grep -v '^uhttpd-mod-ubus ' ;;
     duplicate) sed '/^uhttpd /p' ;;
   esac < "$temporary/good.manifest" > "$output/fixture.manifest"
-  (cd "$output"; grep -v '  fixture.manifest$' "$temporary/good.sums"; sha256sum fixture.manifest) > "$output/SHA256SUMS"
+  (cd "$output"; grep -v '  fixture.manifest$' "$temporary/good.upstream.sums"; sha256sum fixture.manifest) > "$output/openwrt-sha256sums"
+  (cd "$output"; grep -Ev '  (fixture.manifest|openwrt-sha256sums)$' "$temporary/good.sums"; sha256sum fixture.manifest openwrt-sha256sums) > "$output/SHA256SUMS"
   if PROFILE_ROOT_OVERRIDE="$profiles" bash "$repo_root/scripts/verify-firmware-artifacts.sh" fixture "$output" "$lock_dir/source-lock.json" > "$temporary/gate.log" 2>&1; then
     echo "uhttpd gate incorrectly accepted $bad" >&2; exit 1
   fi
@@ -237,13 +244,15 @@ for bad in old mixed missing duplicate; do
 done
 cp "$temporary/good.manifest" "$output/fixture.manifest"
 cp "$temporary/good.sums" "$output/SHA256SUMS"
+cp "$temporary/good.upstream.sums" "$output/openwrt-sha256sums"
 
 release="$temporary/release"
 PROFILE_ROOT_OVERRIDE="$profiles" \
   bash "$repo_root/scripts/assemble-release.sh" \
   "$lock_dir/source-lock.json" "$release" 2026.08.02-r1 "fixture=$output"
 [ -s "$release/openwrt-fixture-2026.08.02-r1-sysupgrade.img.gz" ]
-[ -s "$release/openwrt-fixture-2026.08.02-r1-full.tar.gz" ]
+[ -s "$release/openwrt-fixture-2026.08.02-r1-metadata.tar.gz" ]
+! tar -tzf "$release/openwrt-fixture-2026.08.02-r1-metadata.tar.gz" | grep -E 'sysupgrade.img.gz|rootfs.img.gz|kernel.bin'
 [ "$(find "$release" -maxdepth 1 -type f | wc -l)" -eq 5 ]
 PROFILE_ROOT_OVERRIDE="$profiles" \
   python3 - "$repo_root" "$release" <<'PY'

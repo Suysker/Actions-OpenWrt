@@ -708,19 +708,15 @@ except module.ResolutionError as exc:
     assert "provider absence evidence" in str(exc)
 else:
     raise AssertionError("unproven absence was accepted as native BBR")
-# Even a structurally valid historical in-tree lock must not enter today's build.
+# A confirmed absence permits native BBR, without materializing a patch.
 absence = unproven_native["kernel_features"]["bbr3"]["ports"]["6.12"]
 absence["checked_providers"] = [
     module.bbr_provider_lookup(provider, "6.12") | {"commit": "c" * 40}
     for provider in module.load_bbr_policy(root)["providers"]
 ]
 with tempfile.TemporaryDirectory() as tmp:
-    try:
-        module.materialize_bbr_patches(unproven_native, pathlib.Path(tmp))
-    except module.ResolutionError as exc:
-        assert "production build requires a BBRv3 port" in str(exc), str(exc)
-    else:
-        raise AssertionError("production build accepted legacy BBR")
+    assert module.materialize_bbr_patches(unproven_native, pathlib.Path(tmp)) == 0
+    assert not list(pathlib.Path(tmp).iterdir())
 try:
     module.resolve_git_ref = lambda url, ref: {
         "url": url,

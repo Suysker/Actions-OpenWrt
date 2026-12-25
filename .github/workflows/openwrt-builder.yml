@@ -9,7 +9,7 @@ on:
         default: all
         type: string
       kernel_channel:
-        description: Newest native kernel per target preserving BBRv3, or a specific Lean channel
+        description: Newest native kernel per target; BBRv3 where available, or a specific Lean channel
         required: true
         default: latest
         type: choice

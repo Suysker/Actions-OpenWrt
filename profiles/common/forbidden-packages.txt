@@ -90,3 +90,11 @@ exact:automount
 exact:block-mount
 exact:cfdisk
 exact:ntfs3-mount
+
+# Redundant standalone cores, tunnel and management tools.
+exact:hysteria
+exact:ipv6helper
+exact:6in4
+exact:wol
+exact:luci-app-ramfree
+exact:luci-app-autoreboot

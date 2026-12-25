@@ -21,10 +21,6 @@ KCONFIG_GUARD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 KERNEL_CONDITION_RE = re.compile(
     r"^(LINUX_[0-9]+_[0-9]+)(?:\s*\|\|\s*(LINUX_[0-9]+_[0-9]+))*$"
 )
-STANDARD_RE = re.compile(r"(?:^|\s)-std=([A-Za-z0-9+_.-]+)")
-ASSIGNMENT_RE = re.compile(
-    r"^(?:TARGET_(?:C|CPP)FLAGS|PKG_(?:C|CPP)FLAGS)\s*(?::|\+|\?)?=\s*(.*)$"
-)
 PACKAGE_PREFIXES = ("package/", "feeds/")
 SHARED_BUILD_FILES = frozenset(
     {"include/image.mk", "package/kernel/linux/modules/other.mk"}
@@ -51,6 +47,7 @@ def require_relative_path(value: Any, label: str) -> str:
         or not (
             (path.endswith("/Makefile") and path.startswith(PACKAGE_PREFIXES))
             or path in SHARED_BUILD_FILES
+            or (path.startswith("feeds/") and "/root/etc/config/" in path)
         )
     ):
         raise CompatibilityError(f"{label} is not an allowed source path: {path!r}")
@@ -112,21 +109,14 @@ def load_rules(policy_path: pathlib.Path) -> list[dict[str, Any]]:
             raise CompatibilityError(f"{label} duplicates package path {path!r}")
         paths.add(path)
 
-        if operation == "language-standard":
-            if not is_package_makefile(path):
-                raise CompatibilityError(f"{label} language-standard requires a package Makefile")
-            expect_keys(
-                raw_rule,
-                {"id", "operation", "path", "anchor", "line", "standard"},
-                label,
-            )
-            anchor = require_text(raw_rule["anchor"], f"{label} anchor")
-            line = require_text(raw_rule["line"], f"{label} line")
-            standard = require_text(raw_rule["standard"], f"{label} standard")
-            if STANDARD_RE.findall(line) != [standard]:
-                raise CompatibilityError(
-                    f"{label} line must declare exactly its requested language standard"
-                )
+        if operation == "package-default-line":
+            expect_keys(raw_rule, {"id", "operation", "path", "before", "after"}, label)
+            if not (path.startswith("feeds/") and "/root/etc/config/" in path):
+                raise CompatibilityError(f"{label} requires a packaged UCI default")
+            before = require_text(raw_rule["before"], f"{label} before")
+            after = require_text(raw_rule["after"], f"{label} after")
+            if before == after:
+                raise CompatibilityError(f"{label} is not a default change")
         elif operation == "make-environment":
             if not is_package_makefile(path):
                 raise CompatibilityError(f"{label} make-environment requires a package Makefile")
@@ -325,35 +315,19 @@ def write_if_changed(path: pathlib.Path, original: str, changed: str) -> None:
     os.replace(temporary, path)
 
 
-def language_standards(text: str) -> list[str]:
-    standards: list[str] = []
-    for line in text.splitlines():
-        match = ASSIGNMENT_RE.fullmatch(line)
-        if match:
-            standards.extend(STANDARD_RE.findall(match.group(1)))
-    return standards
-
-
-def apply_language_standard(rule: dict[str, Any], path: pathlib.Path) -> tuple[str, str]:
+def apply_package_default_line(rule: dict[str, Any], path: pathlib.Path) -> tuple[str, str]:
     original = path.read_text(encoding="utf-8")
-    standards = language_standards(original)
-    if len(standards) > 1:
-        raise CompatibilityError(
-            f"{rule['id']} declares multiple language standards; refusing an ambiguous override"
-        )
-    if standards:
-        return "upstream", standards[0]
-
-    lines = original.splitlines()
-    index = find_unique_anchor(lines, rule["anchor"], rule["id"])
-    lines[index + 1 : index + 1] = ["", rule["line"]]
-    changed = "\n".join(lines) + "\n"
-    write_if_changed(path, original, changed)
-
-    final_standards = language_standards(path.read_text(encoding="utf-8"))
-    if final_standards != [rule["standard"]]:
-        raise CompatibilityError(f"{rule['id']} language-standard postcondition failed")
-    return "inserted", rule["standard"]
+    lines = original.splitlines(keepends=True)
+    before = [i for i, line in enumerate(lines) if line.strip() == rule["before"]]
+    after = [i for i, line in enumerate(lines) if line.strip() == rule["after"]]
+    if len(after) == 1 and not before:
+        return "upstream", rule["after"]
+    if len(before) != 1 or after:
+        raise CompatibilityError(f"{rule['id']} has ambiguous or unknown default")
+    i = before[0]
+    lines[i] = lines[i].replace(rule["before"], rule["after"], 1)
+    write_if_changed(path, original, "".join(lines))
+    return "inserted", rule["after"]
 
 
 def make_statement_end(lines: list[str], start: int, label: str) -> int:
@@ -618,8 +592,8 @@ def apply_rule(
         if config.get(parent) not in {"y", "m"}:
             return "not-selected", parent
     path = target_path(openwrt_root, rule["path"])
-    if rule["operation"] == "language-standard":
-        return apply_language_standard(rule, path)
+    if rule["operation"] == "package-default-line":
+        return apply_package_default_line(rule, path)
     if rule["operation"] == "make-environment":
         return apply_make_environment(rule, path)
     if rule["operation"] == "make-define-block":

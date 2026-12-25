@@ -110,8 +110,40 @@ def image_suffix(name: str) -> str:
     raise ReleaseError(f"unsupported primary image extension: {name}")
 
 
-def create_full_bundle(directory: pathlib.Path, target: pathlib.Path) -> None:
-    files = sorted(path for path in directory.iterdir() if path.is_file())
+def stage_target_output(profile: str, target: pathlib.Path, output: pathlib.Path, lock_path: pathlib.Path) -> None:
+    lock = source_lock_model.load_lock(lock_path)
+    image = primary_image(profile, target, lock)
+    metadata = sorted(p for p in target.iterdir() if p.is_file() and (
+        p.name.endswith((".manifest", ".buildinfo", ".bom.cdx.json"))
+        or fnmatch.fnmatch(p.name, "*sbom*.json")
+        or p.name == "profiles.json"
+    ))
+    selected = {p.name: p for p in [image, *metadata]}
+    # Preserve and check the upstream checksum records for files we actually
+    # deliver; do not leave dangling references to excluded rootfs/kernel.
+    sums = {}
+    for line in (target / "sha256sums").read_text(encoding="utf-8").splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64}) [ *](?:\./)?([^/]+)", line)
+        if match and match[2] in selected:
+            digest, name = match.groups()
+            if name in sums or sha256(selected[name]) != digest:
+                raise ReleaseError(f"upstream checksum mismatch or duplicate: {name}")
+            sums[name] = digest
+    if image.name not in sums:
+        raise ReleaseError(f"upstream checksum does not cover primary image: {image.name}")
+    output.mkdir(parents=True, exist_ok=True)
+    for name, source in selected.items():
+        if (output / name).exists():
+            raise ReleaseError(f"normalized delivery file collides: {name}")
+        shutil.copy2(source, output / name)
+    (output / "openwrt-sha256sums").write_text(
+        "".join(f"{digest}  {name}\n" for name, digest in sorted(sums.items())),
+        encoding="utf-8",
+    )
+
+
+def create_metadata_bundle(directory: pathlib.Path, target: pathlib.Path, image: pathlib.Path) -> None:
+    files = sorted(path for path in directory.iterdir() if path.is_file() and path != image)
     if not files:
         raise ReleaseError(f"profile delivery contains no files: {directory}")
     folded: set[str] = set()
@@ -180,7 +212,7 @@ def assemble(argv: list[str]) -> int:
     shutil.copy2(source_lock, output / "source-lock.json")
     lock_hash = sha256(source_lock)
     index: dict[str, object] = {
-        "schema": 2,
+        "schema": 3,
         "release_id": release_id,
         "source_lock_sha256": lock_hash,
         "profiles": {},
@@ -194,7 +226,7 @@ def assemble(argv: list[str]) -> int:
         source_image = primary_image(profile, directory, lock)
         base = f"openwrt-{profile}-{release_id}"
         image_name = f"{base}-{image_role(source_image.name)}{image_suffix(source_image.name)}"
-        bundle_name = f"{base}-full.tar.gz"
+        bundle_name = f"{base}-metadata.tar.gz"
         for name in (image_name, bundle_name):
             if name in used:
                 raise ReleaseError(f"release asset name collision: {name}")
@@ -203,13 +235,13 @@ def assemble(argv: list[str]) -> int:
         image_target = output / image_name
         bundle_target = output / bundle_name
         shutil.copy2(source_image, image_target)
-        create_full_bundle(directory, bundle_target)
+        create_metadata_bundle(directory, bundle_target, source_image)
         index["profiles"][profile] = {  # type: ignore[index]
             "primary_image": {
                 "original_name": source_image.name,
                 **asset_record(image_target),
             },
-            "full_bundle": asset_record(bundle_target),
+            "metadata_bundle": asset_record(bundle_target),
         }
 
     (output / "release-index.json").write_text(
@@ -257,13 +289,13 @@ def checked_asset(
     return path
 
 
-def extract_full_bundle(bundle: pathlib.Path, output: pathlib.Path) -> None:
+def extract_metadata_bundle(bundle: pathlib.Path, output: pathlib.Path) -> None:
     names: set[str] = set()
     folded: set[str] = set()
     with tarfile.open(bundle, mode="r:gz") as archive:
         members = archive.getmembers()
         if not members:
-            raise ReleaseError(f"full bundle is empty: {bundle.name}")
+            raise ReleaseError(f"metadata bundle is empty: {bundle.name}")
         for member in members:
             pure = pathlib.PurePosixPath(member.name)
             key = member.name.casefold()
@@ -273,12 +305,12 @@ def extract_full_bundle(bundle: pathlib.Path, output: pathlib.Path) -> None:
                 or member.name in names
                 or key in folded
             ):
-                raise ReleaseError(f"unsafe or duplicate full-bundle member: {member.name}")
+                raise ReleaseError(f"unsafe or duplicate metadata-bundle member: {member.name}")
             names.add(member.name)
             folded.add(key)
             source = archive.extractfile(member)
             if source is None:
-                raise ReleaseError(f"cannot read full-bundle member: {member.name}")
+                raise ReleaseError(f"cannot read metadata-bundle member: {member.name}")
             with source, (output / member.name).open("wb") as target:
                 shutil.copyfileobj(source, target)
 
@@ -306,7 +338,7 @@ def verify(argv: list[str]) -> int:
     source_lock = directory / "source-lock.json"
     lock = source_lock_model.load_lock(source_lock)
     index = json.loads(index_path.read_text(encoding="utf-8"))
-    if not isinstance(index, dict) or index.get("schema") != 2:
+    if not isinstance(index, dict) or index.get("schema") != 3:
         raise ReleaseError("unsupported release-index schema")
     release_id = index.get("release_id")
     if not isinstance(release_id, str) or not RELEASE_ID_RE.fullmatch(release_id):
@@ -330,9 +362,9 @@ def verify(argv: list[str]) -> int:
             ):
                 raise ReleaseError(f"invalid release profile entry: {profile}")
             image_record = profile_entry.get("primary_image")
-            bundle_record = profile_entry.get("full_bundle")
+            bundle_record = profile_entry.get("metadata_bundle")
             image = checked_asset(directory, image_record, f"{profile} primary image", sums)
-            bundle = checked_asset(directory, bundle_record, f"{profile} full bundle", sums)
+            bundle = checked_asset(directory, bundle_record, f"{profile} metadata bundle", sums)
             expected_base = f"openwrt-{profile}-{release_id}"
             original = image_record.get("original_name")  # type: ignore[union-attr]
             if not isinstance(original, str) or not re.fullmatch(r"[^/]+", original):
@@ -340,7 +372,7 @@ def verify(argv: list[str]) -> int:
             expected_image = (
                 f"{expected_base}-{image_role(original)}{image_suffix(original)}"
             )
-            if image.name != expected_image or bundle.name != f"{expected_base}-full.tar.gz":
+            if image.name != expected_image or bundle.name != f"{expected_base}-metadata.tar.gz":
                 raise ReleaseError(f"non-canonical Release asset name for {profile}")
             if image.name in indexed_assets or bundle.name in indexed_assets:
                 raise ReleaseError(f"duplicate indexed Release asset for {profile}")
@@ -348,12 +380,10 @@ def verify(argv: list[str]) -> int:
 
             reconstructed = root / profile
             reconstructed.mkdir()
-            extract_full_bundle(bundle, reconstructed)
-            bundled_image = reconstructed / original
-            if not bundled_image.is_file() or sha256(bundled_image) != sums[image.name]:
-                raise ReleaseError(
-                    f"direct primary image differs from the {profile} full bundle"
-                )
+            extract_metadata_bundle(bundle, reconstructed)
+            if any(p.name.casefold() == original.casefold() for p in reconstructed.iterdir()):
+                raise ReleaseError(f"metadata bundle contains duplicate primary image: {profile}")
+            shutil.copy2(image, reconstructed / original)
             verify_profile_firmware(profile, reconstructed, source_lock)
 
     expected_indexed = actual_names - {
@@ -370,6 +400,9 @@ def verify(argv: list[str]) -> int:
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         raise ReleaseError("Usage: release_assets.py assemble|verify ...")
+    if argv[1] == "stage-target" and len(argv) == 6:
+        stage_target_output(argv[2], pathlib.Path(argv[3]), pathlib.Path(argv[4]), pathlib.Path(argv[5]))
+        return 0
     if argv[1] == "assemble":
         return assemble(argv)
     if argv[1] == "verify":

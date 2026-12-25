@@ -44,6 +44,7 @@
 - GitHub 官方 Actions 使用 `actions/*@main`，每次运行直接使用其最新默认分支。
 - HAProxy LTS、AdGuardHome stable、GeoIP、Geosite、feeds、BBRv3 port 都按“每轮解析最新、轮内冻结”处理。
 - DNS 端口、上游、缓存、节点、订阅和凭据属于用户常用的运行时配置，不进入跨设备固件默认。
+- MosDNS 出厂默认 GeoIP 使用完整数据；Xray 承载 Hysteria2，取消独立 Hysteria、旧 wol CLI、ipv6helper/6in4、ramfree 和 autoreboot；原生 IPv6、NAT6、LuCI 网络唤醒及已证实的硬依赖保留。其他隧道模块由最终依赖闭包决定，不盲目屏蔽。
 - 普通 NAT、PassWall 和当前应用闭包没有 MPTCP 产品需求；production common 显式关闭 `CONFIG_KERNEL_MPTCP` 与 `CONFIG_KERNEL_MPTCP_IPV6`，以后只有明确用例和验收才重新纳入。
 
 ### 2.1 当前实施与验收状态
@@ -53,7 +54,7 @@
 | Lean master、iptables/firewall3、GCC15 | 已实现 | 保持 |
 | 精简 package 闭包、provider、source lock、provenance | 已实现 | 保持 |
 | 双平台构建、固件验收、Release 回下载复验 | Linux 6.12 已通过 | Linux 6.18 迁移后重新完整通过 |
-| BBR + `fq` + FW3 出厂默认 | 历史双目标产物和 FW3 行为测试有证据 | 新构建须 clean-apply 并保留 BBRv3 ELF version 3 |
+| BBR + `fq` + FW3 出厂默认 | 历史双目标产物和 FW3 行为测试有证据 | 有可信移植则 clean-apply 并保留 BBRv3 ELF version 3；经证明确无移植则验证原生 BBR |
 | R4S target、IRQ、OPP、zram、r8168、ARM crypto | 配置与源码语义已实现 | 保留 Lean 原生 steering |
 | N5105 VirtIO、igc、4 queues、irqbalance | 配置与源码语义已实现 | 保持 `x86-64-v2` + Tremont tune；固件不配置 PVE host |
 | Linux 6.18 | selected-kernel/schema 5、本地 fixture 已实现 | 同一 source lock 下完成双平台 CI/Release 验收 |
@@ -99,7 +100,7 @@ R4S、内核和工具链的逐项取舍如下。“原生纳入”表示优化�
 | ALL_KMODS/ALL_NONSHARED | 排除 | 与只构建当前功能闭包的目标直接冲突 |
 | DRM/Panfrost、iGPU、音频 | 排除 | 两个平台都是无显示路由器/虚拟路由器 |
 | zram | 仅 R4S 纳入 | 512 MiB LZ4、低 swappiness，作为 OOM 保险；固定内存的 N5105 guest 不启用 |
-| BBR | common 纳入 | 新生产固件须保留 BBRv3，验证 ELF version `3`、`bbr` 与相应内核匹配 |
+| BBR | common 纳入 | 独立选择最新原生内核，有可信移植则验证 BBRv3 ELF version `3`；无移植时验证原生 BBR；运行名和内核匹配必须通过 |
 | software flow offload | common 纳入 | 由 firewall/UCI 唯一管理；hardware flow offload 出厂关闭 |
 | SFE/shortcut-fe/natflow | 排除 | 不和 iptables fullcone、PassWall、Lean software flow offload 叠加多条 fast path |
 | firewall4/nftables | 排除 | 与冻结的 firewall3/iptables 产品合同冲突 |
@@ -306,7 +307,7 @@ PassWall 的 ipt2socks 双栈监听由上游提供，不强制覆盖上游线程
 
 - profile 与文件名使用 kebab-case，例如 `x86-n5105-pve`。
 - Release tag 使用 `openwrt-YYYY.MM.DD-r<run>[.<attempt>]`；用户直接刷写的镜像使用 `openwrt-<profile>-<release-id>-<image-role>.img.gz`。
-- Release 不暴露内部 `<profile>--<file>` 名称。每个 profile 只提供一个主刷写镜像和一个 `-full.tar.gz` 完整可复核包。
+- Release 不暴露内部 `<profile>--<file>` 名称。每个 profile 只提供一个主刷写镜像和一个 `-metadata.tar.gz` 可复核资料包。
 - JSON 字段与 Python 标识符使用 snake_case。
 - 内核选择统一使用 `kernel_channel`、`kernel_series`、`kernel_version` 和 `kernel_source_sha256`；channel 只允许 `stable`/`testing`，不把 selected kernel 统称为 stable。
 - report schema 使用明确整数版本；不为旧内部 schema 保留平行解释器。
@@ -401,7 +402,7 @@ flowchart LR
 - `Loyalsoldier/geoip` 最新 `geoip.dat`
 - `Loyalsoldier/v2ray-rules-dat` 最新 `geosite.dat`
 - Lean 本轮 profile 所选 channel 对应的 target kernel
-- 与该 kernel series 匹配且保持产品 BBRv3 合同的受信任 port
+- 匹配所选 kernel series 的可信 BBRv3 port 或成功查询所有可信来源后的缺失证据
 
 resolver 随即把 commit、精确 URL 和 SHA256 写入同一个 schema 5 lock。两个 build job 只消费该 lock，不在构建中再次查询 `latest` 或 branch HEAD。
 
@@ -466,7 +467,7 @@ selected kernel 只有一条带明确优先级的解析路径：
 
 2026-08-02 审计时，Lean `f9dcc54b24e3f7fc7e8cd6db05f9e545eff67486` 为 Rockchip/x86 同时提供 stable 6.12、testing 6.18，精确 testing version 为 6.18.38；Linux 6.18 已是 kernel.org longterm。它们是可行性证据而不是永久构建输入，后续仍由 Lean master 动态解析。即使 sbwml 已更新到更高的 6.18 point release，本项目也不越过 Lean target 独立改 kernel hash。
 
-没有可信 BBRv3 port 的候选在解析日志标明排除原因。`latest` 可转到下一原生候选；显式通道不转，所有候选均缺失则拒绝。已有 port 下载、严格应用、配置或成品不通过均阻止发布，不静默降级 BBR 或重试更旧固件。
+先选择最新原生内核，再查询可信 BBRv3 port。全部来源查询成功并确认缺失时，从该内核的原生 BBR 构建；缺失证据进入 source lock。已有 port 下载、严格应用、配置或成品不通过均阻止发布，不把异常视为缺失或重试更旧固件。
 
 PPP TX scatter-gather 作为可选优化随选定 Lean 内核继承，不由本仓库回移，也不作为 stable/testing 的共同验收条件。此前 6.12 私有适配依赖 `direct_xmit`，在上游缺少前置能力时会阻断双平台构建；为避免扩展私有内核依赖链，已撤销该补齐要求。PPP/PPPoE 基础功能、独立的 PPPoE IPv4/IPv6 GRO/GSO 合同及 BBRv3 检查保持不变。
 
@@ -554,7 +555,7 @@ Lean 默认 LuCI 进入 `openwrt-25.12` 后，该分支在 2026-10-29 移除了 
 | ddns-go 与 LuCI | `feeds/kenzo` |
 | PassWall LuCI | `feeds/passwall` |
 | MosDNS 与 LuCI | `feeds/sbwml` |
-| Xray、Hysteria、Geoview、ipt2socks | `feeds/xiaorouji` |
+| Xray（含 Hysteria2）、Geoview、ipt2socks | `feeds/xiaorouji` |
 | GeoIP/Geosite package | `feeds/xiaorouji/v2ray-geodata` |
 | tcping、dns2socks、v2dat | `feeds/small` |
 
@@ -586,9 +587,10 @@ selector 只删除合同明确列出的同名源码冲突目录，随后从 sour
 
 只有 canonical 来源也不能解决当前闭包时，才允许进入 `source-compatibility.json`。当前窄规则是：
 
-- 用户明确保留的旧 `wol` CLI 使用 package-local GNU17 语义，不降低全局 GCC15。当前锁中的 `libsepol` 在原生默认语言标准下已用两个目标的 GCC 15/musl 完整构建库和工具，不再改写其 Makefile，也不删除构建依赖。
+- 重复的旧 `wol` CLI 已取消，与其配套的 GNU17 改写一并删除；保留 LuCI WOL/etherwake。MosDNS 采用包源出厂默认的单行 GeoIP 改写，已有完整默认则 no-op，未知默认则失败，不覆盖已安装用户配置。当前锁中的 `libsepol` 在原生默认语言标准下已用两个目标的 GCC 15/musl 完整构建库和工具，不再改写其 Makefile，也不删除构建依赖。
 - `small/tcping` 的自定义 `Build/Compile` 恢复 `$(TARGET_CONFIGURE_OPTS)`/`$(MAKE_FLAGS)` 语义，使 `CC`、`STRIP` 等仍来自 target toolchain。
 - R4S zram backend 的 kernel-series guard 由 selected series 动态扩展；上游原生支持时 no-op。
+- Linux 7.3 xt_FLOWOFFLOAD 适配仅在实际选中 7.3 与 offload 包时检查上游 patch stack；可 clean-apply 才安装，已具备等价修复则跳过，源代码形态不明则明确失败。
 - CycloneDX image SBOM 生产规则只在 Lean 缺失时补齐，并验证官方生成器文件和 executable mode。
 
 这些规则都不保存 package version、`PKG_HASH` 或 release URL；recipe 漂移到无法证明时直接失败并重新审计。
@@ -645,7 +647,7 @@ AdGuardHome 保持 package 的 `--no-check-update`：最新版本由 Actions 生
 
 - LuCI 与简体中文。
 - firewall3/iptables、dnsmasq-full、IPv4/IPv6、PPPoE、iptables UPnP。
-- PassWall 的 Xray、Hysteria、HAProxy、GeoIP/Geosite。
+- PassWall 的 Xray（含 Hysteria2）、HAProxy、GeoIP/Geosite。
 - MosDNS、SmartDNS、AdGuardHome。
 - ddns-go、nlbwmon、ARP 绑定、自动重启、内存释放、ttyd、WOL。
 - CoreMark、htop、lsof、SFTP server。
@@ -669,10 +671,10 @@ common 的内核/构建策略同样遵循精简原则：
 |---|---|
 | 管理与语言 | LuCI、firewall/package manager、IPv6/PPP protocol、简体中文 |
 | 路由基础 | dnsmasq-full、firewall3、iptables/ip6tables、ipset、fullcone、TProxy/socket/iprange、PPPoE、odhcp6c/odhcpd、iptables UPnP |
-| 代理 | PassWall iptables transparent proxy、Xray、Hysteria、HAProxy、ipt2socks |
+| 代理 | PassWall iptables transparent proxy、Xray（含 Hysteria2）、HAProxy、ipt2socks |
 | Geo | `v2ray-geoip`、`v2ray-geosite` 与 `geoview`；数据分别来自 Loyalsoldier 两个可信 release |
 | DNS | MosDNS、SmartDNS、AdGuardHome；只保证 package/provider/接口，不固化用户端口链 |
-| 运维 | ddns-go、nlbwmon、ARP bind、autoreboot、ramfree、ttyd、WOL |
+| 运维 | ddns-go、nlbwmon、ARP bind、ttyd、LuCI WOL/etherwake |
 | 工具 | CoreMark、htop、lsof、OpenSSH SFTP server |
 | 启动基础 | `e2fsprogs` + `mkf2fs`；仅负责首次创建持久 ext4/F2FS overlay，不扩展为分区或自动挂载功能 |
 | 内核网络 | `kmod-tun`、`kmod-tcp-bbr`、`kmod-sched`、`kmod-ipt-offload`、`kmod-ipt-fullconenat` |
@@ -1067,12 +1069,12 @@ PVE 部署必须配套 q35/OVMF、`cpu: host`、4 vCPU、VirtIO multiqueue=4、I
 BBRv3 不能作为与内核无关的普通 kmod 下载。正确路径是：
 
 1. 从 Lean target 解析 selected kernel channel、series、精确 version 与 source hash。
-2. 冻结匹配 series 的受信任移植。新生产锁必须保留 BBRv3；旧锁的原生 BBR 标识仍可读取以解释历史产物，不构成新发布的兜底。
+2. 冻结匹配 series 的受信任移植；全部可信来源均成功查询且无匹配移植时冻结原生 BBR 与缺失证据。
 3. 下载 patch，计算 SHA256，并对精确 pristine Linux tag clean-apply。
 4. 把当轮 patch 物化到 source-lock artifact。
 5. 安装进 Lean 对应 `hack-*`/`backport-*` patch stack。
 6. 继续使用 Lean `kmod-tcp-bbr`、`tcp_bbr.ko` 和运行名 `bbr`，由 FW3 应用配置。
-7. 从 build tree 的每一份 `tcp_bbr.ko` ELF `.modinfo` 读取实际版本与 vermagic。新固件必须同时得到 `version=3` 和与内核匹配的 vermagic。
+7. 从 build tree 的每一份 `tcp_bbr.ko` ELF `.modinfo` 读取实际版本与 vermagic。采用 BBRv3 时须得到 `version=3`；原生 BBR 无此版本断言，两者均验证与内核匹配的 vermagic。
 8. 同时验证 `sch_fq.ko` 与同一 locked kernel vermagic。
 
 BBRv3 provider patch 允许两种真实格式：
@@ -1167,7 +1169,7 @@ Release job 的授权矩阵是该依赖图的一部分：
 - 从 profile 目录自动发现目标。
 - 渲染 common/device kernel intent，并由共享 resolver 解析或接收一个完整 schema 5 source lock。
 - incoming lock 必须属于当前 repository commit 且 digest 与 dispatch metadata 一致。
-- 对每个选中内核物化其受信任的 BBRv3 port，并对精确 tag 严格 clean-apply；候选缺少 v3 的原因进入 resolver 日志。
+- 对存在移植的选中内核物化其受信任的 BBRv3 port，并对精确 tag 严格 clean-apply；可信来源确无移植则原生 BBR，缺失证据进入 source lock。
 - 上传一个 `source-lock` artifact 供两个 build job 共用。
 
 ### 15.2 build / check-final-config / verify-firmware
@@ -1191,10 +1193,10 @@ diagnostics 只在失败时上传。成功路径只上传 verified firmware arti
 
 - `release_assets.py assemble` 要求输入 profile 集合与 lock 完全一致。
 - assembler 在复制前先对每个平台运行唯一 firmware verifier。
-- assembler 从 lock 的 `image_pattern` 找到每个 profile 唯一主刷写镜像，发布为带 release id 的直接下载文件；完整平台交付打包为同名 `-full.tar.gz`。
-- `release-index.json` 只保存 profile、主镜像原名/资产名、完整包名、大小和 SHA256，不向 Release 平铺内部 metadata 文件。
+- assembler 从 lock 的 `image_pattern` 找到每个 profile 唯一主刷写镜像，发布为带 release id 的直接下载文件；不重复包含主镜像的构建资料打包为同名 `-metadata.tar.gz`。
+- `release-index.json` 只保存 profile、主镜像原名/资产名、资料包名、大小和 SHA256，不向 Release 平铺内部 metadata 文件。
 - 创建 draft Release 后，从 GitHub 重新下载所有资产。
-- verifier 校验顶层 SHA256、index 覆盖范围和 tar 安全边界，从完整包重建两套原始目录，证明直接下载镜像与包内原件字节一致，再复用 firmware verifier。
+- verifier 校验顶层 SHA256、index 覆盖范围和 tar 安全边界，解包资料、将直接下载镜像恢复原名后重建两套精简交付目录，再复用 firmware verifier 与内部 SHA256。
 - 全部通过后动态列出并删除本 run 的 Actions 中转制品，再公开同一个 draft；不得硬编码 profile 或 artifact 名称。
 - 成功发布后只清理超出最近六个的已发布 `openwrt-*` Release。
 
@@ -1292,30 +1294,30 @@ openwrt-YYYY.MM.DD-r<run-number>[.<run-attempt>]
 
 ```text
 openwrt-r4s-<release-id>-sysupgrade.img.gz
-openwrt-r4s-<release-id>-full.tar.gz
+openwrt-r4s-<release-id>-metadata.tar.gz
 openwrt-x86-n5105-pve-<release-id>-combined-efi.img.gz
-openwrt-x86-n5105-pve-<release-id>-full.tar.gz
+openwrt-x86-n5105-pve-<release-id>-metadata.tar.gz
 release-index.json
 source-lock.json
 SHA256SUMS
 ```
 
-实际直接镜像角色从各 profile 的 `IMAGE_PATTERN` 和 release assembler 规则确定；Release 不展示 `<profile>--<internal-file>` 形式的内部映射，也不把几十个 build metadata 文件平铺给用户。每个平台的 `-full.tar.gz` 保留原始 delivery 目录，供复核、故障定位和完整回滚。
+实际直接镜像角色从各 profile 的 `IMAGE_PATTERN` 和 release assembler 规则确定；Release 不展示 `<profile>--<internal-file>` 形式的内部映射，也不把几十个 build metadata 文件平铺给用户。每个平台的 `-metadata.tar.gz` 保留编译配置、manifest、SBOM、source lock、provenance 和校验表；直接主镜像只交付一次，独立 rootfs 和 kernel 不交付。
 
 OpenWrt 原始 `sha256sums` 在 delivery 边界规范化为 `openwrt-sha256sums`，避免与项目顶层 `SHA256SUMS` 混淆，也避免 Windows 大小写不敏感文件系统解压冲突。
 
-delivery 以项目级 `SHA256SUMS` 作为完整性校验入口；`openwrt-sha256sums` 作为上游原始资料保存，其自身也被项目校验表覆盖。Release 验证先计算并验证顶层资产摘要，index 对账和直接镜像对比复用本次已验证结果，不再次读取同一顶层大文件。包内重建目录及跨 job/Release 回下载仍属于独立交付边界，需要各自验证。
+delivery 以项目级 `SHA256SUMS` 作为完整性校验入口；`openwrt-sha256sums` 保留实际交付文件对应的上游校验记录并验证，其自身也被项目校验表覆盖。Release 验证先计算并验证顶层资产摘要，index 对账和直接镜像对比复用本次已验证结果，不再次读取同一顶层大文件。包内重建目录及跨 job/Release 回下载仍属于独立交付边界，需要各自验证。
 
-`release-index.json` 将 profile、直接镜像资产、包内原名、完整包名、大小和 SHA256 连接起来。回下载 verifier 要证明：
+`release-index.json` 将 profile、直接镜像资产、包内原名、资料包名、大小和 SHA256 连接起来。回下载 verifier 要证明：
 
 - index 精确覆盖实际资产，没有重名、遗漏或额外文件。
 - tar 成员没有绝对路径、`..`、symlink/hardlink 逃逸或平台碰撞。
-- 从 full package 重建的 delivery 仍通过同一个 firmware verifier。
-- 直接下载镜像与 full package 内原件字节一致。
+- 资料包与主镜像按 index 组合重建的 delivery 仍通过同一个 firmware verifier。
+- 直接下载镜像按原名恢复后与交付内部 SHA256 一致，资料包不允许重复包含主镜像。
 
 ### 16.2 Release 展示、回滚与保留
 
-公开 Release notes 只展示用户需要的产品信息：R4S + N5105 PVE、Linux kernel version、source-lock digest、GCC15、firewall3/iptables、刷写提示和校验方式。BBRv3 provider、module metadata 与版本断言属于 full package/provenance 内的技术验收证据，不在公开说明中宣传。
+公开 Release notes 只展示用户需要的产品信息：R4S + N5105 PVE、Linux kernel version、source-lock digest、GCC15、firewall3/iptables、刷写提示和校验方式。BBRv3 provider、module metadata 与版本断言属于 metadata package/provenance 内的技术验收证据，不在公开说明中宣传。
 
 回滚规则：
 
@@ -1419,7 +1421,7 @@ make -j"$BUILD_JOBS" world
 
 OpenWrt `.img.gz` 可能在 gzip member 后附加合法 fwtool INFO/SIGNATURE chunk；GNU `gzip -t` 会把这类合法容器报告为 trailing garbage。项目不以 `|| true` 放宽，也不只检查解压 payload，而由 `firmware_image.py` 统一定位 gzip EOF 并解释全部 trailer。build 与 Release 回下载复用这一个容器解释器。
 
-Release 级验收在 GitHub 上完成完整闭环：aggregate 先复验两个 delivery，draft 上传后重新下载七个资产，验证顶层 `SHA256SUMS` 和 index，安全展开两个 full package，重建原始 delivery，再调用相同 firmware verifier。只有整个事务成功，draft 才公开。
+Release 级验收在 GitHub 上完成完整闭环：aggregate 先复验两个 delivery，draft 上传后重新下载七个资产，验证顶层 `SHA256SUMS` 和 index，安全展开两个 metadata package，结合两个原名主镜像重建精简 delivery，再调用相同 firmware verifier。只有整个事务成功，draft 才公开。
 
 ## 18. 实施顺序与完成条件
 
@@ -1444,9 +1446,9 @@ Release 级验收在 GitHub 上完成完整闭环：aggregate 先复验两个 de
 3. schema 5 source-lock 记录两个 profile 的 channel/series/version/source hash，且不包含永久动态版本、Action 伪执行身份或跳过 hash 的输入。
 4. workflow 中不存在 package 专用下载硬编码、文件大小启发式、成功态 diagnostics 或重复 kernel/patch 解释器。
 5. R4S 与 N5105 分别采用同一新 source lock 为该目标选择的内核，并都完成 `target/linux/prepare`、最终 source semantics 和 `make world`。
-6. 对各目标锁定的精确内核 tag，BBRv3 provider patch 与 module-version compatibility clean-apply；两套成品都验证 BBRv3/sch_fq ELF metadata。
+6. 对各目标锁定的精确内核 tag，BBRv3 provider patch 与 module-version compatibility clean-apply；两套成品均验证所选 BBR 实现与 sch_fq ELF metadata。
 7. 两个平台都通过最终 config、firmware、manifest、SBOM、GCC15、selected kernel、SHA256 和 provenance 验证。
-8. aggregate 只接受 lock 声明的完整 profile 集合；draft Release 只包含两个专业命名主镜像、两个完整包和全局 index/lock/SHA256，全部回下载后再次通过同一 verifier。
+8. aggregate 只接受 lock 声明的完整 profile 集合；draft Release 只包含两个专业命名主镜像、两个资料包和全局 index/lock/SHA256，全部回下载后再次通过同一 verifier。
 9. 任意分支的 `all` 都成功公开指向当次构建 commit 的同一 draft，cleanup 仅在发布成功后执行。
 10. 仅在双平台 CI/Release 已验收后更新状态，并附实际 Action 与 Release 证据。
 
@@ -1472,7 +1474,7 @@ Release 级验收在 GitHub 上完成完整闭环：aggregate 先复验两个 de
 | Lean/feed/release 在构建期间变化 | prepare 只解析一次，build 只消费 commit-addressed URL、精确版本和 SHA256 |
 | 最新 HAProxy/AdGuardHome/Geo 数据与当前 recipe 不兼容 | 严格失败并修 recipe/接口；手动回滚也必须指定精确版本后重新生成完整 lock，不使用 `skip` |
 | release metadata/checksum 缺失或不一致 | resolver 拒绝该输入，不进入 matrix |
-| selected series 暂无可信 BBRv3 port | 最新模式显式排除该候选；显式指定则失败，不牺牲 BBRv3 |
+| selected series 暂无可信 BBRv3 port | 保留选定的最新或显式原生内核，记录可信来源缺失证据并使用原生 BBR；任何访问或校验失败不降级 |
 | BBR patch 应用但模块身份不符 | pristine clean-apply、prepared source 断言、cross-built ELF version/vermagic 与 firmware provenance 共同失败 |
 | 配置写了 `fq` 但固件缺 provider | common 必选 `kmod-sched`，成品检查 `sch_fq.ko` 及 vermagic |
 | GCC15 暴露旧 package 错误 | 只在真实闭包内优先使用 canonical OpenWrt packages/core；仍未解决才加窄语义规则，不回退 GCC、不关闭告警、不删 required package |
@@ -1544,8 +1546,8 @@ Release 级验收在 GitHub 上完成完整闭环：aggregate 先复验两个 de
 | GCC15 固定 | common 明确 `CONFIG_GCC_USE_VERSION_15=y`，不自动降级或切最高 major |
 | R4S 与 N5105 共用该共用的 | 应用、网络协议、上游锁、工具链、安全、发布和 verifier 都在 common/共享模块 |
 | 两个平台该优化的分别优化 | R4S ARMv8/A72+A53/r8168/IRQ/OPP/zram；N5105 x86-64-v2/Tremont/VirtIO/igc/4 queues/irqbalance |
-| 最新兼容内核 | 对每个设备分别选择能保留 BBRv3 的最高原生系列，point release/hash 由本轮 Lean 动态解析 |
-| 默认 BBR，兼容 IPv4/IPv6 TCP | 保留 BBRv3 并核验 version `3`；运行名/包名保持 `bbr`/`kmod-tcp-bbr` |
+| 最新兼容内核 | 对每个设备独立选择最高原生系列，point release/hash 由本轮 Lean 动态解析 |
+| 默认 BBR，兼容 IPv4/IPv6 TCP | 可信移植存在时核验 BBRv3 version `3`，否则经缺失证据使用原生 BBR；运行名/包名保持 `bbr`/`kmod-tcp-bbr` |
 | 只编译实际需要的插件 | required dependency closure + exact/regex forbidden + final manifest；不维护未选择 package |
 | Geodata 与 Geoview | GeoIP/Geosite 均来自 Loyalsoldier 动态 release，`v2ray-geodata` 打包，Geoview 由 PassWall packages provider 编译 |
 | HAProxy/AdGuardHome/Geo 始终新 | prepare 解析最新 LTS/stable，写入真实 hash；设备内不绕过 package manager 自更新 |
@@ -1555,6 +1557,6 @@ Release 级验收在 GitHub 上完成完整闭环：aggregate 先复验两个 de
 | 学习 sbwml 但保持公开可维护 | 逐项纳入或用 Lean 原生等价实现；不运行远程脚本、不引入私有 target/授权输入/宽功能集 |
 | 避免多头维护和过量校验 | 声明单一所有者、共享领域模块、四个高价值边界；workflow/shell 不复制 schema 或设备枚举 |
 | 一次性双平台交付 | 同一 source lock 下的完整 matrix，缺一不可；一个 Release 同时包含两套专业命名固件 |
-| Release 可用、可校验、可回滚 | 两个直接镜像 + 两个 full package + index/lock/SHA；draft 回下载复验后公开，保留最近六个完整版本 |
+| Release 可用、可校验、可回滚 | 两个直接镜像 + 两个 metadata package + index/lock/SHA；draft 回下载复验后公开，保留最近六个完整版本 |
 
 至此，最初方案中仍然成立的目标、设备前提、common/device 分层、包与驱动取舍、sbwml 审计、上游策略、模块接口、CI/cache/发布事务、自动验收、回滚和风险均在本文件中有明确归属；后续实现变更必须同步修改对应章节与机器可读事实源。
