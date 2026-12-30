@@ -54,8 +54,9 @@ class MonitorTest(unittest.TestCase):
   "release download"*)
     [ "${FAIL_RELEASE_DOWNLOAD:-0}" = 0 ] || exit 1
     cp "$RELEASE_LOCK" .source-state/released/source-lock.json ;;
+  "run list"*) printf '%s\n' "${ACTIVE_RUNS:-0}" ;;
   *dispatches*)
-    cat >/dev/null
+    test -s .source-state/dispatch.json
     [ "${FAIL_DISPATCH:-0}" = 0 ] || exit 1
     echo accepted >> "$DISPATCH_LOG" ;;
   *releases*)
@@ -76,7 +77,7 @@ esac''',
 
     def decide(self, check=True):
         (self.work / '.source-state/source-lock.json').write_text(json.dumps(self.lock))
-        for name in ('baseline.json',):
+        for name in ('baseline.json', 'attempt.json', 'last-dispatched.json'):
             (self.work / '.source-state' / name).unlink(missing_ok=True)
         Path(self.env['GITHUB_OUTPUT']).write_text('')
         result = self.run_command('bash', '-c', DECISION.replace(
@@ -87,14 +88,18 @@ esac''',
 
     def dispatch(self, check=True):
         self.env['STATE_COMMIT'] = self.outputs['state_commit']
+        self.env['PRIOR_ATTEMPTS'] = self.outputs['attempts']
         return self.run_command('bash', '-c', DISPATCH, check=check)
 
-    def test_failed_build_does_not_repeat_but_weekly_and_new_boundary_do(self):
+    def test_failed_build_has_bounded_retries_and_weekly_and_new_boundary_do(self):
         self.decide()
         self.assertEqual(self.outputs['reason'], 'significant')
         self.dispatch()
-        # No Release and no successful build: the accepted dispatch is sufficient.
+        # No Release and no successful build: one additional daily retry.
         self.lock['openwrt']['commit'] = 'b' * 40
+        self.decide()
+        self.assertEqual(self.outputs['dispatch'], 'true')
+        self.dispatch()
         self.decide()
         self.assertEqual(self.outputs['dispatch'], 'false')
         self.env['DAY'] = '1'
@@ -107,10 +112,13 @@ esac''',
         self.assertEqual(self.outputs['reason'], 'significant')
         self.dispatch()
         self.decide()
+        self.assertEqual(self.outputs['dispatch'], 'true')
+        self.dispatch()
+        self.decide()
         self.assertEqual(self.outputs['dispatch'], 'false')
         files = self.run_command('git', 'ls-tree', '--name-only',
                                  self.outputs['state_commit']).stdout.splitlines()
-        self.assertEqual(files, ['compatibility.json'])
+        self.assertEqual(files, ['attempt.json', 'compatibility.json'])
 
     def test_rejected_dispatch_does_not_record_state(self):
         self.decide()
@@ -149,10 +157,23 @@ esac''',
         self.decide()
         self.assertEqual(self.outputs['dispatch'], 'true')
         self.dispatch()
-        # Once persisted, the old Release is no longer consulted.
-        self.env['FAIL_RELEASE_API'] = '1'
+        # After an accepted dispatch, the old Release remains authoritative.
+        self.decide()
+        self.assertEqual(self.outputs['dispatch'], 'true')
+        release.write_text(json.dumps(self.lock))
         self.decide()
         self.assertEqual(self.outputs['dispatch'], 'false')
+        self.env['FAIL_RELEASE_API'] = '1'
+        self.assertNotEqual(self.decide(check=False).returncode, 0)
+
+    def test_active_builder_defers_without_consuming_attempt(self):
+        self.env['ACTIVE_RUNS'] = '1'
+        self.decide()
+        self.assertEqual(self.outputs['dispatch'], 'false')
+        self.assertEqual(self.outputs['attempts'], '0')
+        self.env['ACTIVE_RUNS'] = '0'
+        self.decide()
+        self.assertEqual(self.outputs['dispatch'], 'true')
 
     def test_missing_release_asset_is_not_a_build_trigger(self):
         self.env.update(RELEASE_TAG='openwrt-test', FAIL_RELEASE_DOWNLOAD='1')

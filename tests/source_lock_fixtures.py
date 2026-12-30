@@ -30,11 +30,34 @@ def current_source_overlays(repo_root: pathlib.Path) -> dict[str, Any]:
             "commit": commit,
             "mappings": repository["mappings"],
         }
+        if any(mapping["kind"] == "recipe-source" for mapping in repository["mappings"]):
+            result[identifier]["security_content_sha256"] = "a" * 64
+    return result
+
+
+def current_source_upstreams(repo_root: pathlib.Path) -> dict[str, Any]:
+    sys.path.insert(0, str(repo_root / "scripts"))
+    import source_lock
+    result = {}
+    for name, policy in source_lock.load_source_upstreams(repo_root).items():
+        line = policy["version_line"] or "90"
+        version = line + (".2" if "." in line else ".1.2")
+        tag = policy["tag_prefix"] + version.replace(".", policy["tag_version_separator"]) + policy.get("archive_suffix", "")
+        entry = {"policy": policy["mode"] + "-stable", "version": version,
+                 "latest_version": version, "tag": tag, "latest_tag": tag}
+        if policy["mode"] == "observe-index":
+            entry["index_url"] = policy["repository"]
+        else:
+            entry["tag_commit"] = "a" * 40
+        if policy["mode"] == "direct":
+            entry.update(url=source_lock.source_archive_url(policy, tag), sha256="a" * 64)
+        result[name] = entry
     return result
 
 
 def inject_current_contracts(lock: dict[str, Any], repo_root: pathlib.Path) -> None:
     lock["source_overlays"] = current_source_overlays(repo_root)
+    lock["upstream_artifacts"].update(current_source_upstreams(repo_root))
 
 
 def main(argv: list[str]) -> int:

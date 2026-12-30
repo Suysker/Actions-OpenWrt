@@ -10,6 +10,21 @@ cp -a "$fixture/openwrt" "$tmpdir/openwrt"
 cp "$fixture/source-lock.json" "$tmpdir/source-lock.json"
 python3 "$repo_root/tests/source_lock_fixtures.py" \
   "$tmpdir/source-lock.json" "$repo_root"
+# Synthesize the canonical recipes accepted by the normal provider contract.
+PYTHONPATH="$repo_root/scripts" python3 - "$repo_root" "$tmpdir/openwrt" "$tmpdir/source-lock.json" <<'PYFIX'
+import json, sys
+from pathlib import Path
+import source_lock, apply_source_lock_artifacts as apply
+root, openwrt, lock = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+artifacts = json.loads(lock.read_text())["upstream_artifacts"]
+providers = apply.provider_contract(root)
+for name, policy in source_lock.load_source_upstreams(root).items():
+    if policy["mode"] != "direct": continue
+    path = openwrt / providers[name]["makefile"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    old = artifacts[name]["version"].rsplit(".", 1)[0] + ".0"
+    path.write_text(f"PKG_VERSION:={old}\nPKG_SOURCE_URL:=https://codeload.github.com/{policy['repository']}/tar.gz/{policy['tag_prefix']}$(PKG_VERSION)?\nPKG_HASH:={'0'*64}\ndefine Package/{providers[name]['package']}\nendef\n")
+PYFIX
 bash "$repo_root/scripts/apply-source-lock-artifacts.sh" \
   "$tmpdir/openwrt" "$tmpdir/source-lock.json" "$tmpdir/report.json"
 
@@ -40,7 +55,9 @@ import sys
 report = json.load(open(sys.argv[1], encoding="utf-8"))
 assert report["schema"] == 1
 assert report["source_lock_digest"].startswith("sha256:")
-assert set(report["components"]) == {"haproxy", "adguardhome", "v2ray-geodata"}
+assert set(report["components"]) == {"haproxy", "adguardhome", "v2ray-geodata", "xray-core", "smartdns", "mosdns", "ddns-go"}
+for name in ("xray-core", "smartdns", "mosdns", "ddns-go"):
+    assert len(report["components"][name]["changes"]) == 3
 PY
 
 # Multiple matching metadata fields must fail instead of editing ambiguously.

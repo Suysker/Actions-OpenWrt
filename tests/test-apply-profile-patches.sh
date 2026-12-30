@@ -46,7 +46,7 @@ import sys
 output, patch_sha, repo_root_s = sys.argv[1:]
 repo_root = pathlib.Path(repo_root_s)
 sys.path.insert(0, str(repo_root / "tests"))
-from source_lock_fixtures import current_source_overlays
+from source_lock_fixtures import current_source_overlays, current_source_upstreams
 
 feeds = {}
 feed_order = 0
@@ -164,6 +164,7 @@ lock = {
     "profile_digests": {"r4s": "sha256:" + "7" * 64},
     "patch_digest": "sha256:" + "8" * 64,
 }
+lock["upstream_artifacts"].update(current_source_upstreams(repo_root))
 with open(output, "w", encoding="utf-8") as handle:
     json.dump(lock, handle, indent=2, sort_keys=True)
     handle.write("\n")

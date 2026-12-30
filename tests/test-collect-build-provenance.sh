@@ -50,6 +50,24 @@ fixture-package 1
 uhttpd - 2026-11-05-93b05e0b-2
 uhttpd-mod-ubus - 2026-11-05-93b05e0b-2
 EOF
+mkdir -p "$openwrt/tmp" "$openwrt/package/utils/fixture"
+cat > "$openwrt/package/utils/fixture/Makefile" <<'EOF'
+PKG_NAME:=fixture
+PKG_VERSION:=1
+PKG_SOURCE:=fixture-$(PKG_VERSION).tar.gz
+PKG_SOURCE_URL:=https://example.invalid/fixture/
+EOF
+cat > "$openwrt/tmp/.packageinfo" <<'EOF'
+Source-Makefile: package/utils/fixture/Makefile
+Package: fixture-package
+Version: 1
+Source: fixture-1.tar.gz
+Source-Makefile: package/network/services/uhttpd/Makefile
+Package: uhttpd
+Version: 2026-11-05-93b05e0b-2
+Package: uhttpd-mod-ubus
+Version: 2026-11-05-93b05e0b-2
+EOF
 cat > "$openwrt/.config" <<'EOF'
 CONFIG_TARGET_OPTIMIZATION="-O2"
 # CONFIG_TESTING_KERNEL is not set
@@ -138,7 +156,7 @@ EOF
 printf 'fixture version\n' > "$target/fixture-version.buildinfo"
 printf 'fixture feeds\n' > "$target/fixture-feeds.buildinfo"
 printf '{"profiles":{}}\n' > "$target/profiles.json"
-printf '{"bomFormat":"CycloneDX","specVersion":"1.4","version":1}\n' \
+printf '{"bomFormat":"CycloneDX","specVersion":"1.4","version":1,"components":[{"name":"fixture-package","version":"1"},{"name":"uhttpd","version":"2026-11-05-93b05e0b-2"},{"name":"uhttpd-mod-ubus","version":"2026-11-05-93b05e0b-2"}]}\n' \
   > "$target/fixture.bom.cdx.json"
 python3 - "$target/fixture-sysupgrade.img.gz" <<'PY'
 import gzip
@@ -198,6 +216,12 @@ assert {entry["vermagic"] for entry in report["kernel_modules"]["tcp_bbr"]} == {
 assert len(report["kernel_modules"]["sch_fq"]) == 1
 assert report["toolchain"]["gcc_version"] == "15.2.0"
 assert report["toolchain"]["external_prebuilt"] is False
+inventory = report["build_inputs"]["installed_sources"]
+assert set(inventory["packages"]) == {"fixture-package", "uhttpd", "uhttpd-mod-ubus"}
+assert len(inventory["sources"]) == 2
+assert inventory["packages"]["fixture-package"]["source_archive"] == "fixture-1.tar.gz"
+assert inventory["packages"]["uhttpd"]["source"] == inventory["packages"]["uhttpd-mod-ubus"]["source"]
+assert all(item["sbom"]["status"] == "matched" for item in inventory["packages"].values())
 assert report["build_inputs"]["patches"]["format"] == "patch-report-v3"
 assert report["build_inputs"]["runner"]["format"] == "runner-report-v1"
 PY
@@ -264,8 +288,15 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "scripts"))
 import release_assets
+import installed_sources
 
 release = pathlib.Path(sys.argv[2]).resolve()
+# The daily audit reads only verified metadata, not the firmware image.
+old, inventories, status = installed_sources.load_released_inventories(release)
+assert status == "complete"
+assert set(inventories) == {"fixture"}
+assert len(inventories["fixture"]["packages"]) == 3
+
 reads = collections.Counter()
 original_sha256 = release_assets.sha256
 
