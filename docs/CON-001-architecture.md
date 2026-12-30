@@ -1,12 +1,12 @@
 # Lean master + firewall3/iptables 的 R4S 与 N5105 OpenWrt 构建架构
 
 > ID: CON-001 · Status: Current
-> Created: 2026-07-31 · Updated: 2026-11-06
+> Created: 2026-07-31 · Updated: 2026-12-30
 > Purpose: 说明共享构建合同、双平台优化、上游来源和固件交付验收边界。
 
 ## 1. 文档状态
 
-- 状态：设计修订 7；完成历史方案整合、Linux 6.18 通道和低频自动构建架构，双平台 CI/Release 验收中
+- 状态：设计修订 8；完成历史方案整合、Linux 6.18 通道和低频自动构建架构，双平台 CI/Release 验收中
 - 日期：2026-08-10
 - 源码基线：Lean `master`
 - 防火墙：firewall3 / iptables
@@ -298,7 +298,7 @@ daily OpenWrt Upstream Update Monitor or manual OpenWrt Firmware Build & Release
 - build、aggregate 和 release-download 三个边界复用 `verify-firmware-artifacts.sh`。
 - 失败日志属于 diagnostics；正式资产只保留可复核交付及一个结构化 provenance。
 - 自动与手动入口都汇入同一个 `openwrt-builder.yml`；不增加 weekly builder、紧急 builder、冷却脚本或第二套 source-lock 解析器。
-- `source_lock.py update-projection` 从当前 lock 生成兼容性投影，与上次已派发状态比较；首次启用时从最近正式 Release 初始化基线。投影包含内核 target/channel/series、Git 来源身份、受控 semver 兼容线、BBRv3 算法 commit 和 port 拓扑。只有投影变化属于重大更新；point release、普通 feed commit 与 Geo 数据 tag 漂移由周构建吸收。
+- `source_lock.py update-projection` 从当前 lock 与最近已公开且通过验收的 Release lock 生成投影；派发状态只用于限制重试。投影包含内核 target/channel/series、Git 来源身份、受控版本兼容线、选定官方安全配方树内容 hash、BBRv3 算法 commit 和 port 拓扑；普通 point release/feed commit/Geo 数据变动由周构建吸收。详见 §15.7。
 - Release 是长期产品存储，Actions artifact 只是同一 run 内 `prepare -> build -> aggregate` 的事务传输接口；回下载验证通过后由 builder 按 run 动态发现并删除，不维护 artifact 名单。
 
 PassWall 的 ipt2socks 双栈监听由上游提供，不强制覆盖上游线程数。上游部分吸收补丁时，应收敛本地差异，而不是跳过补丁失败检查；正向应用和完整已应用检查均不通过时仍终止构建。
@@ -396,9 +396,11 @@ flowchart LR
 
 - Lean `master`
 - `feeds.custom.conf` 中每个 feed 的目标分支或默认分支
-- canonical source overlay 来源与映射
+- canonical source overlay 来源与映射；对有安全修复要求且包装不能直接替换的 core package，同步官方稳定线源码身份及补丁，保持 Lean 包装合同
 - 当前受支持的最高 HAProxy LTS 分支最新 patch release
 - 最新 AdGuardHome stable release
+- 独立组件 Xray、SmartDNS、MosDNS、ddns-go 的正式上游源码（MosDNS 保持 v5、ddns-go 保持 v7）
+- curl、OpenSSL 支持线、BusyBox、musl 的官方发布观察。观察是版本差异证据，不等于完成兼容升级
 - `Loyalsoldier/geoip` 最新 `geoip.dat`
 - `Loyalsoldier/v2ray-rules-dat` 最新 `geosite.dat`
 - Lean 本轮 profile 所选 channel 对应的 target kernel
@@ -412,6 +414,26 @@ resolver 随即把 commit、精确 URL 和 SHA256 写入同一个 schema 5 lock�
 - 同一轮 R4S 与 N5105 不会解析到不同版本。
 - Release 中的 lock 能解释固件实际使用了什么。
 - 新上游若与当前 Lean 不兼容，构建明确失败，不静默回退。
+
+#### 6.1.1 来源分层与原始源码持续追踪
+
+不能把 Lean commit、feed recipe commit 和应用原始源码版本混为一谈。保持一套运行时、构建 ABI、provider 和锁；由实际软件来源决定跟踪方式：
+
+| 来源责任 | 策略与验收 |
+|---|---|
+| Lean 设备基座、firewall3/iptables、kernel、GCC15、musl/BusyBox 编译环境 | 原生选定 target/工具链，比较真正上游与当前实装；不独立修改 kernel version/hash 或替换 libc 破坏 ABI。BusyBox/musl 按官方归档索引观察，不直接升级底层 recipe。 |
+| OpenWrt 官方 packages/core 配方 | 继续官方 packages feed；可完整复用的 core recipe 使用现有窄 tree overlay。curl 观察 curl/curl 发布、OpenSSL 观察 3.5 支持线；不把官方大版本自动强套到 Lean。 |
+| dnsmasq、procd、odhcpd、OpenSSL 安全配方 | 在现有 `source-overlays.json` 声明同一官方 `openwrt-25.12` 稳定线的 recipe-source，冻结精确 commit 和已映射源码树内容哈希；只迁移经审计的 version/source hash、官方 patch，保留 Lean init/UCI、依赖、Kconfig、ABI 与安装方式。 |
+| 独立应用核心 | 复用 `providers.tsv` 的包装位置与新 `source-upstreams.json` 的原始发布身份，直接 XTLS/Xray-core、pymumu/smartdns、IrineSistiana/mosdns、jeessy2/ddns-go；从正式 tag 解析 commit、精确 archivable URL 与 SHA256，沿用原 recipe 文件名、构建目录、Go 依赖与包名。已有 HAProxy/AdGuardHome/geodata resolver 保持不变。 |
+| LuCI/PassWall app、其余传递依赖 | 由 canonical feed/Lean 真实 recipe 与依赖闭包提供；不因同名仓库或网页版本号复制包装。来源候选只用于审计，经证据与双目标验证才提升为 direct/recipe-source 策略。 |
+
+`recipe-source` 是原有 source-overlay manifest 的一种受限 mapping，而非四个 package 独立更新脚本。配方非源码字段与 Lean 起始源码身份有精确审计 digest；任一不明漂移、未审计本地 patch 或降级阻断构建，禁止机械覆盖。当前四包实测 Lean `326cb330`、官方稳定线 `d1eac604`：dnsmasq 2.93-6（保留 FW3 ipset、项目 addnmount）；procd 58eb263 + 官方稳定 backport（时间较早不代表安全修复倒退，保留 @SECCOMP/包装）；odhcpd f2d9ebda（IPv6-only）；OpenSSL 3.5.10（保留 ABI/ASM/KTLS）。每个 patch 重新评估，已由上游等价实现或只涉及未选架构/旧编译器的 patch 退场；真正的运行合同由双架构全量构建和正常网络/服务验证证明，不以源码同步成功替代。
+
+官方安全配方的非源码字段、回移补丁与 Lean 产品合同发生变化时，优先核实原生 Lean 是否已包含修复；等价后移除 mapping 和不再必要的补丁，不永久保留覆盖。配方版本兼容线不是自动永久冻结：新主要版本需要验证组件接口、Go toolchain、依赖和两目标兼容后更新策略。观察到不支持的新版本线时明示差异，不降级或盲升。
+
+正式验收以实际安装 manifest 为全集，二进制包与 OpenWrt 原生 `tmp/.packageinfo` 和 SBOM 关联到唯一源码 recipe（ABI 别名、变体、依赖均是实际 metadata，而非目录猜测），根据精确 lock 追溯 Lean/feed/full overlay 或 mixed recipe-source，并记录原始源码字段、实际 recipe/patch 哈希、直接来源 artifact 身份。缺失或歧义、SBOM 未匹配与不支持的来源形态明确列为未证项，不称为最新。下一轮监控只下载已经正式验收的 Release 校验表、index、lock 与两份小型 metadata；通过共享 hash/metadata 解析重新核验后，按源码和真实候选 repo 去重。显式策略复用当前 lock，不重复查询；通用 GitHub 候选每日最多 8 个轮换观察，仅输出官方发布候选及日期，非 GitHub/未确认身份/没有正式 release 的来源诚实列出，不能自动安装或增加依赖。历史 full 交付缺独立 metadata 或新 provenance 时不下载固件来推断。
+
+源码迁移当前仍需真实双架构验收：R4S、N5105 产物匹配同一冻结 lock，manifest/ABI、SBOM/provenance 和 SHA 全部校验；普通 IPv4/IPv6 DNS、RA/DHCPv6/PD、FW3/ipset/NAT/代理配置、procd boot/service/jail、TLS consumer、LuCI 既有合同不变。无设备实测时必须披露，不能把 CI 成功等同于物理设备运行通过。
 
 ### 6.2 schema 5 内容
 
@@ -1146,7 +1168,7 @@ rendered profile intent
 
 构建选择与 Release 授权是两个独立职责：
 
-- `prepare / Discover Build Profiles` 只从 profile 目录发现构建矩阵；选择 `all` 就进入完整 Release 事务，不枚举或特判分支名。
+- `prepare / Discover Build Profiles` 只从 profile 目录发现构建矩阵；选择 `all` 进入完整 Release 事务；选择 `all-verify` 在同一次锁下双平台构建、验证、生成临时 artifact，明确不进入 aggregate/draft/public Release，不枚举或特判分支名。
 - `build` 只依赖 profile 矩阵和 source lock，不理解发布令牌、tag 或资产命名。
 - Release jobs 由当前 ref 自动选择授权：默认分支使用内置 `GITHUB_TOKEN`；非默认分支使用仓库已有的 `ACTIONS_TRIGGER_PAT`，因为当目标 commit 相对默认分支修改 workflow 时，GitHub 不允许内置 token 创建或更新指向该 commit 的 Release。
 - 所有 `gh release` 调用显式使用 `--repo "$GITHUB_REPOSITORY"`。checkout 只为读取仓库脚本和文档服务，Release create/download/edit/list/delete 不依赖当前目录存在 `.git`；因此不需要源码的 publish/cleanup job 可以保持最小权限和零 checkout。
@@ -1243,22 +1265,15 @@ make -j1 V=sc package/.../compile
 
 ### 15.7 自动频率与 OpenWrt Upstream Update Monitor
 
-`OpenWrt Upstream Update Monitor` 在 `Asia/Shanghai` 每天 03:17 运行一次，只解析完整双 profile source lock 和调度基线，不编译工具链或固件。每周一把当天最新 lock 交给一次 `profile=all` 构建，不受兼容性去重限制；其余日期只有兼容性投影变化时才提前派发。选择 03:17 而不是整点，是为了避开 GitHub 定时任务的高峰拥塞。需要立即构建时直接手动运行 `OpenWrt Firmware Build & Release`；不再保留 monitor 的第二个人工入口或 `force_build` 分支。
+`OpenWrt Upstream Update Monitor` 在 `Asia/Shanghai` 每天 03:27 运行一次，只解析完整双 profile source lock、版本审计和调度基线，不编译工具链或固件。每周一交最新锁进行一次 `profile=all` 构建；其他日期重大变化提前派发。需要立即构建时沿用 `OpenWrt Firmware Build & Release` 手动入口，不新增第二套监控/构建链路。
 
-重大更新使用独立 `build-monitor-state` 分支中的 `compatibility.json` 作为上次已派发的持久基线，不使用会被淘汰的 Actions cache。该分支只保存一个投影文件，不保存源码、固件或完整 lock；每次以无父提交更新，不累计状态历史，也不参与固件源码构建。分支尚不存在时，按发布时间选最近一个正式 `openwrt-*` Release，从其 `source-lock.json` 初始化比较基线。投影始终由 `source_lock.py update-projection` 生成规范化 JSON，workflow 不枚举 schema 字段：
+真正交付的基线始终是最近已经公开、通过 builder 验收事务的 `openwrt-*` Release lock，而不是 accepted dispatch。历史 lock 仅用于比较，不作为新 build 输入；正式版本不存在才 bootstrap。现有 `build-monitor-state` 持久分支只存最近一次派发投影与尝试计数、digest、run id（不保存固件和完整锁），不建立第二个状态系统。
 
-- profile 集合、selected kernel target/channel/series 变化；
-- OpenWrt、feed 或 source overlay 的仓库/ref 身份变化，而普通 commit 前进不算；
-- 任意带标准三段版本的受控 artifact 跨越 `major.minor` 兼容线，而 patch release 与 Geo 日期 tag 不算；
-- BBRv3 算法 commit、模块代际/runtime 身份、port provider 或 patch 拓扑变化，而同一拓扑内的适配内容更新由周构建吸收。
+重大变化：profile target/channel/内核系列；Git 来源仓库/ref；受控版本兼容线；BBRv3 algorithm/port 拓扑；选定官方安全配方的源码树 Git blob 内容 fingerprint（未受影响的 OpenWrt commit 不触发）。这把安全稳定线中的 backport/patch 更改与普通 rolling commit 分开；非紧急 point update/Geo 日期 tag 仍由周构建吸收。单有上游 advisory 或观察到不兼容的新主版本不是已证实修复，须定位实际包的可用修复及适配，不用重复编译尚无有效配方的旧输入。
 
-状态分支和正式 Release 都不存在时，checker 首次派发构建。网络、权限、资产缺失或状态损坏必须报错，不把读取失败解释为重大更新。判定输出只允许 `weekly`、`significant` 或 `routine`；`weekly`/`significant` 携带当前精确 source lock 派发，`routine` 只写摘要。GitHub 接受 dispatch 后才保存投影，不等待固件成功或 Release 发布；因此同一兼容状态下的失败不会触发每日重试，修复后可手动构建或等待周构建。新兼容变化仍可提前派发。
+当上次派发未形成已验证 Release，同一重大边界最多两次每日自动尝试，仍失败则记录 undelivered 状态等周构建或人工检修；新边界独立评估。正在运行或排队的 builder 则延期，不积累重试。每次判断最多派发一次；网络、权限、资产缺失或状态损坏报错，不把读取失败当作新版本或已成功。监控的官方源观察结果报告在 run summary；未知候选不触发编译。普通更新通常每月约 4–5 次完整刷新，安全更新/重大兼容变化按已验证边界额外触发。
 
-monitor 串行运行且不主动取消正在执行的任务，状态更新使用精确旧 ref 的 `force-with-lease`，拒绝覆盖并发修改。dispatch 与 Git 状态写入不是跨 API 原子事务：若 dispatch 已接受但状态写入失败，monitor 必须报错，下次检查可能重复派发；不能预先记为已派发而永久漏掉未被接受的构建。周触发和重大更新共用一个决策点，一次检查最多派发一次。
-
-旧表达式 `0 */18 * * *` 中的步长只在 0–23 小时字段内展开，实际每天在 00:00 和 18:00 UTC 各运行一次，并形成 18 小时、6 小时交替间隔，不是滑动的“每 18 小时”。上游滚动时，它会让一次约 200 job-minutes 的双平台事务在十天内重复十余次。新策略通常约为四至五次双平台事务/月，加上不足一分钟/天的检查；相较旧频率大幅降低，同时保证每周吸收普通更新、重大兼容变化最多等待到下一次日检。
-
-update checker 不另写版本解析器，也不只检查 Lean commit。它把本次精确 source lock 交给 builder，builder 验证 lock 属于当前 repository commit 和 dispatch digest，再让两个 profile 共同消费。因此“几个月不维护仍追最新”依赖每日轻量判断、每周完整构建和真实双平台验收，而不是把每个 commit 当成紧急事件、使用 `latest/download`、`PKG_HASH:=skip` 或设备内自更新。
+monitor 串行且不主动取消其他任务，状态分支以精确旧 ref 的 `force-with-lease` 更新。dispatch 与状态写入不是跨 API 原子事务：只有 API 接受才保存尝试；写入失败必须报告。builder 持续核验 repository commit 和 lock digest，双 profile 消费同一冻结输入。当前 `repository_dispatch` client_payload 上限 65,535 字符，提交前检查；绝不截断或在 builder 重新解析。实际实装源码库存留在 release metadata/provenance（不是巨大 dispatch 清单）；若未来单锁超过限制，才演进为同仓不可变 ref/完整 commit 与 digest 传输，不建立第二套锁。
 
 ## 16. 交付内容与 provenance
 
@@ -1275,6 +1290,7 @@ update checker 不另写版本解析器，也不只检查 Lean commit。它把�
 
 - profile、生成时间、source-lock digest、kernel channel/series/version/source hash。
 - 受控 artifact metadata 变换证据。
+- 全量实装包与原生 package-info/SBOM 关联的源码库存；同 recipe 去重，混合来源、原始版本字段和 SHA256、未证项及直接来源匹配证据（§6.1.1）。
 - patch/源码兼容/BBRv3 断言。
 - runner 事实。
 - GCC path、GCC 15 version、target/kernel compiler flags、是否外部预编译工具链。
@@ -1485,8 +1501,8 @@ Release 级验收在 GitHub 上完成完整闭环：aggregate 先复验两个 de
 | N5105 VLAN backport 文件消失 | 接受 target backport 或 prepared upstream 等价语义，拒绝按版本号猜测 |
 | Action `@main` 或 `ubuntu-latest` 漂移 | 这是明确的最新跟踪策略；只允许官方 action，记录 runner 事实，并由真实构建/交付门禁阻止坏版本发布 |
 | runner 磁盘不足或清理越界 | 白名单 realpath 验证、空间门槛和 timeout；不运行第三方清盘脚本 |
-| 高频 schedule 耗尽 Actions minutes | OpenWrt Upstream Update Monitor 每日只做轻量解析；每周一构建一次，其他日期仅在相对上次已派发状态的兼容投影变化时提前构建；失败不触发每日重复派发 |
-| “重大更新”退化为硬编码版本列表 | `source_lock.py` 按 schema 结构生成兼容投影；workflow 不枚举组件、版本或 profile，普通 commit/patch/tag 漂移留给周构建 |
+| 高频 schedule 耗尽 Actions minutes | OpenWrt Upstream Update Monitor 每日只做轻量解析；每周一构建一次，其他日期相对已验证公开 Release 的重大投影变化提前构建；同一未交付边界最多两次尝试后等待周构建或人工检修 |
+| “重大更新”退化为硬编码版本列表 | `source_lock.py` 按 schema 结构生成兼容投影；workflow 不枚举组件、版本或 profile，普通 commit/patch/tag 漂移留给周构建；已选官方安全配方的内容变动提前验证 |
 | 跨 run cache 吞噬存储且低命中 | 不上传 dl/ccache；只保留当轮本地状态，下载仍由 OpenWrt hash 验证 |
 | 成功 artifact 与 Release 重复占空间 | Actions artifact 只做当前 run 中转；Release 回下载验证后动态删除，兜底 1 天，最近六个 Release 才是长期产品 |
 | 并行失败被串行重试掩盖 | 原 job 保持失败，只重放安全 package target 收集 `V=sc` 诊断 |

@@ -42,6 +42,89 @@
           "target": "scripts/openwrt-sbom/metadata.pm"
         }
       ]
+    },
+    {
+      "id": "openwrt-security",
+      "url": "https://github.com/openwrt/openwrt.git",
+      "ref": "openwrt-25.12",
+      "mappings": [
+        {
+          "kind": "recipe-source",
+          "source": "package/network/services/dnsmasq",
+          "target": "package/network/services/dnsmasq",
+          "recipe_contract": {
+            "local_sha256": "725e8e5b2fae8969f2b39d9a48330ab6e7c8a7c6e1b8749b6c48bfc72826c777",
+            "upstream_sha256": "c6ef326a4b17c6fe47faaefddbcf54d059c0b478172023ff6d073560a93c10ad",
+            "local_source_sha256": "05ad50fae5ee529a8bb8f6cbed07c405ca6cd6e229177618a3fb8a9545383138"
+          },
+          "patch_policy": {
+            "100-remove-old-runtime-kernel-support.patch": {
+              "sha256": "39791ad96b0c158149b9ac6c6f5762abcb62f54de10fb2779943827b3c8d7b38",
+              "action": "replace"
+            },
+            "200-ubus_dns.patch": {
+              "sha256": "db7ad2f386166b338b9cbb202df21e7d35c0ef6a92c586ded7655d3e359e1430",
+              "action": "replace"
+            },
+            "210-nftset-netlink-address-sets.patch": {
+              "sha256": "2810d3e3f31349fe68bf9bc5e45a25396994d6ff9c18cf0bfa22e401c32f965a",
+              "action": "drop"
+            }
+          }
+        },
+        {
+          "kind": "recipe-source",
+          "source": "package/system/procd",
+          "target": "package/system/procd",
+          "recipe_contract": {
+            "local_sha256": "dd54264572e418ea21854014e3993b271c3fc045016da7e380ee4a761bd07614",
+            "upstream_sha256": "61e985a1c303f902d3e6b091b587b273ca48916682ac44650fcb0e3a2fc8e5bd",
+            "local_source_sha256": "85f0085c00cc7c7c9d357548a8f03731b323aa3169756b0ac74dcfcb98985243"
+          },
+          "patch_policy": {
+            "002-system-update-RISC-V-CPU-info.patch": {
+              "sha256": "1cacf538f00e3fe1f5747c5538e28bde42f4f53b4c06fd24f58f7c64793cfd72",
+              "action": "drop"
+            }
+          }
+        },
+        {
+          "kind": "recipe-source",
+          "source": "package/network/services/odhcpd",
+          "target": "package/network/services/odhcpd",
+          "recipe_contract": {
+            "local_sha256": "303a909932e6d9471d667dd74cbedc15cad23dd8c67035e590045fd191e79507",
+            "upstream_sha256": "303a909932e6d9471d667dd74cbedc15cad23dd8c67035e590045fd191e79507",
+            "local_source_sha256": "78e6ed27b738fd214b71814db898f5557d72e38a61765aea6c80dc6c388971a3"
+          },
+          "patch_policy": {
+            "001-reduce-log.patch": {
+              "sha256": "55fe8ec48c53a041bb3c5c3c20ff3bb925c9f6f6b85ae9d4114b322065087cbf",
+              "action": "drop"
+            },
+            "002-fix-gcc8-case-label-declaration.patch": {
+              "sha256": "f065e1453cb8e474fe2b8f502f973259b107e6df67006e265379400db258c192",
+              "action": "drop"
+            }
+          }
+        },
+        {
+          "kind": "recipe-source",
+          "source": "package/libs/openssl",
+          "target": "package/libs/openssl",
+          "recipe_contract": {
+            "local_sha256": "56f9dcd0cf518e5a3ec4c422972917484d5aa91dd1ef3718aba62952549e91ca",
+            "upstream_sha256": "ae33428e2f2eb16b74cfc52575a0248856a7bd4c83d5f6d1120cff4b99e35345",
+            "local_source_sha256": "9f23cfa9bf82e0d610439628bec17c97f25ed459cf95916d63fc336f16dda2ec"
+          },
+          "patch_policy": {
+            "110-openwrt_targets.patch": {
+              "sha256": "db37de747443aa36509e3f161899ddadd85683351bef90875f7c647ff6127860",
+              "action": "replace"
+            }
+          }
+        }
+      ]
     }
   ]
 }

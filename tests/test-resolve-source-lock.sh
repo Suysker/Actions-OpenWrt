@@ -14,7 +14,7 @@ import tempfile
 root = pathlib.Path(sys.argv[1])
 sys.path.insert(0, str(root / "scripts"))
 sys.path.insert(0, str(root / "tests"))
-from source_lock_fixtures import current_source_overlays
+from source_lock_fixtures import current_source_overlays, current_source_upstreams
 
 spec = importlib.util.spec_from_file_location("source_lock", root / "scripts/source_lock.py")
 module = importlib.util.module_from_spec(spec)
@@ -485,6 +485,7 @@ base = {
     "profile_digests": {"r4s": "sha256:" + "6" * 64},
     "patch_digest": "sha256:" + "7" * 64,
 }
+base["upstream_artifacts"].update(current_source_upstreams(root))
 module.validate_lock(base)
 legacy = json.loads(json.dumps(base))
 legacy["schema"] = 4
@@ -515,8 +516,9 @@ else:
     raise AssertionError("incoming lock omitted a declared custom feed")
 
 rollback = json.loads(json.dumps(base))
-for artifact in rollback["upstream_artifacts"].values():
-    artifact["policy"] = "exact-override"
+for name, artifact in rollback["upstream_artifacts"].items():
+    if name not in current_source_upstreams(root):
+        artifact["policy"] = "exact-override"
 module.validate_lock(rollback)
 wrong_geo_owner = json.loads(json.dumps(base))
 wrong_geo_owner["upstream_artifacts"]["geoip"]["url"] = (

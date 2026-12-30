@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "sources": {
+    "xray-core": {
+      "repository": "XTLS/Xray-core",
+      "mode": "direct",
+      "tag_prefix": "v",
+      "version_line": null,
+      "tag_version_separator": "."
+    },
+    "smartdns": {
+      "repository": "pymumu/smartdns",
+      "mode": "direct",
+      "tag_prefix": "Release",
+      "version_line": null,
+      "tag_version_separator": "."
+    },
+    "mosdns": {
+      "repository": "IrineSistiana/mosdns",
+      "mode": "direct",
+      "tag_prefix": "v",
+      "version_line": "5",
+      "tag_version_separator": "."
+    },
+    "ddns-go": {
+      "repository": "jeessy2/ddns-go",
+      "mode": "direct",
+      "tag_prefix": "v",
+      "version_line": "7",
+      "tag_version_separator": "."
+    },
+    "curl": {
+      "repository": "curl/curl",
+      "mode": "observe",
+      "tag_prefix": "curl-",
+      "version_line": "8",
+      "tag_version_separator": "_"
+    },
+    "openssl": {
+      "repository": "openssl/openssl",
+      "mode": "observe",
+      "tag_prefix": "openssl-",
+      "version_line": "3.5",
+      "tag_version_separator": "."
+    },
+    "busybox": {
+      "repository": "https://busybox.net/downloads/",
+      "mode": "observe-index",
+      "tag_prefix": "busybox-",
+      "version_line": "1",
+      "tag_version_separator": ".",
+      "archive_suffix": ".tar.bz2"
+    },
+    "musl": {
+      "repository": "https://musl.libc.org/releases.html",
+      "mode": "observe-index",
+      "tag_prefix": "musl-",
+      "version_line": "1",
+      "tag_version_separator": ".",
+      "archive_suffix": ".tar.gz"
+    }
+  }
+}

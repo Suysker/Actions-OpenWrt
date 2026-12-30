@@ -240,6 +240,37 @@ def apply_geodata(
     return changes
 
 
+def apply_canonical_source(path: pathlib.Path, entry: dict[str, Any], policy: dict[str, Any]) -> list[dict[str, str]]:
+    """Update only the existing canonical GitHub tarball recipe's source fields."""
+    text = path.read_text(encoding="utf-8")
+    old_version = re.findall(r"^PKG_VERSION:=([0-9]+(?:\.[0-9]+){1,2})[ \t]*$", text, re.M)
+    if len(old_version) != 1:
+        raise ApplyError(f"{path}: expected one literal canonical package version")
+    previous, selected = tuple(map(int, old_version[0].split("."))), tuple(map(int, entry["version"].split(".")))
+    if previous > selected:
+        raise ApplyError(f"{path}: selected official version would downgrade the recipe")
+    if policy["version_line"] is not None and old_version[0].split(".")[0] != policy["version_line"]:
+        raise ApplyError(f"{path}: current recipe version line differs; review API compatibility")
+    urls = re.findall(r"^PKG_SOURCE_URL:=(.*)$", text, re.M)
+    prefix = f"https://codeload.github.com/{policy['repository']}/tar.gz/"
+    tag_template = policy["tag_prefix"] + "$(PKG_VERSION)"
+    allowed = {prefix + tag_template + "?", prefix + "refs/tags/" + tag_template + "?"}
+    if len(urls) != 1 or urls[0].strip() not in allowed:
+        raise ApplyError(f"{path}: existing recipe is not the trusted canonical tag archive")
+    # The source archive's filename and unpack directory depend on the existing
+    # PKG_VERSION/PKG_NAME. Keep those and all install/patch/dependency metadata.
+    changes: list[dict[str, str]] = []
+    for field, value in (
+        ("PKG_VERSION", entry["version"]),
+        ("PKG_SOURCE_URL", require_url(entry["url"], "canonical archive URL")),
+        ("PKG_HASH", require_sha(entry["sha256"], "canonical archive hash")),
+    ):
+        text, old, new = replace_unique(text, rf"^{field}:=[^\r\n]*$", f"{field}:={value}", str(path))
+        record_change(changes, field, old, new)
+    atomic_write(path, text)
+    return changes
+
+
 def assert_no_mutable_metadata(paths: list[pathlib.Path]) -> None:
     forbidden = re.compile(r"(?:PKG_)?HASH:=skip|releases/latest/download")
     for path in paths:
@@ -270,9 +301,10 @@ def main(argv: list[str]) -> int:
     lock = source_lock.load_lock(lock_path)
     geodata_contracts = source_lock.load_geodata_contracts(repo_root)
     artifacts = lock.get("upstream_artifacts", {})
+    source_upstreams = source_lock.load_source_upstreams(repo_root)
     expected_artifacts = {"haproxy", "adguardhome"} | {
         item["id"] for item in geodata_contracts
-    }
+    } | set(source_upstreams)
     if set(artifacts) != expected_artifacts:
         raise ApplyError("source lock artifacts differ from the declared source contract")
 
@@ -304,7 +336,17 @@ def main(argv: list[str]) -> int:
         "provider": str(geodata_path.relative_to(openwrt)),
         "changes": apply_geodata(geodata_path, artifacts, geodata_contracts),
     }
-    assert_no_mutable_metadata([haproxy_path, adguard_path, geodata_path])
+    changed_paths = [haproxy_path, adguard_path, geodata_path]
+    for name, policy in source_upstreams.items():
+        if policy["mode"] != "direct":
+            continue
+        path = assert_provider(openwrt, name, provider_selection)
+        report["components"][name] = {
+            "provider": str(path.relative_to(openwrt)),
+            "changes": apply_canonical_source(path, artifacts[name], policy),
+        }
+        changed_paths.append(path)
+    assert_no_mutable_metadata(changed_paths)
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(
