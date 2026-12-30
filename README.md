@@ -29,16 +29,17 @@
 1. 在 GitHub Actions 中选择 `OpenWrt Firmware Build & Release`。
 2. 点击 `Run workflow`。
 3. `kernel_channel` 默认 `latest`：分别比较每个目标的 stable、testing；也可显式指定其中一个。所选内核确认不存在可信 BBRv3 移植才使用原生 BBR；来源访问、校验或应用异常必须失败。
-4. 任意分支选择 `profile=all` 都会构建两个平台并发布正式 Release；`r4s` 或 `x86-n5105-pve` 只构建对应 Actions artifact。
+4. 任意分支选择 `profile=all` 都会构建两个平台并发布正式 Release；`all-verify` 双平台构建与成品验收但不发布；`r4s` 或 `x86-n5105-pve` 只构建对应 Actions artifact。
 5. 通常把四个版本输入留空，resolver 会选择：
    - 仍受支持的最高 HAProxy LTS 分支最新 patch release；
    - 最新 AdGuardHome stable；
+   - 独立 Xray、SmartDNS、MosDNS v5 与 ddns-go v7 的官方正式源码；
    - `Loyalsoldier/geoip` 的最新 `geoip.dat` 和 `Loyalsoldier/v2ray-rules-dat` 的最新 `geosite.dat`。
 6. 需要故障回滚时才填写精确 `haproxy_version`、`adguardhome_version`、`geoip_tag` 或 `geosite_tag`；resolver 仍会获取并验证真实 hash。
 
 默认分支发布使用 GitHub 内置 token。当非默认分支相对默认分支修改了 workflow，GitHub API 要求一个同时具有仓库与 workflow 写权限的凭据；workflow 只在 Release jobs 中使用仓库已配置的 `ACTIONS_TRIGGER_PAT`。
 
-`OpenWrt Upstream Update Monitor` 每天 03:27（`Asia/Shanghai`）做一次约半分钟的轻量解析，每周一固定把最新完整 source lock 交给双平台构建。其他日期只在最近正式 Release 到当前发生重大兼容变化时提前构建：selected kernel target/channel/series、Git 来源身份、受控组件的 `major.minor` 兼容线、BBRv3 算法 commit 或 port 拓扑。普通 Lean/feed commit、kernel point release、组件 patch release 和 Geo 日期 tag 由周构建吸收。需要立即构建时直接手动运行 `OpenWrt Firmware Build & Release`，没有第二套强制更新入口。
+`OpenWrt Upstream Update Monitor` 每天 03:27（`Asia/Shanghai`）做一次约半分钟的轻量解析，每周一固定把最新完整 source lock 交给双平台构建。其他日期只在最近正式 Release 到当前发生重大兼容变化时提前构建：selected kernel target/channel/series、Git 来源身份、受控组件的 `major.minor` 兼容线、BBRv3 算法 commit 或 port 拓扑。选定官方安全配方源码树内容变化同样提前验证；普通 Lean/feed commit、kernel point release、组件 patch release 和 Geo 日期 tag 由周构建吸收。派发不是成功，始终用最新公开 Release 为基线，同一未交付重大变动最多两次自动尝试。监控从已正式交付的轻量 metadata 核查实际安装源码，无需下载固件。需要立即构建时直接手动运行 `OpenWrt Firmware Build & Release`，没有第二套强制更新入口。
 
 ## Profile 如何维护
 
@@ -63,6 +64,8 @@ profiles/x86-n5105-pve/      N5105 PVE target、CPU flags、硬件包和运行�
 feed 索引覆盖全部锁定源，但安装阶段只提交当前 profile 的 required package，并由 OpenWrt feeds installer 递归展开 source/build/runtime dependency。未使用应用不会进入 Kconfig，也不会因为它们自身陈旧而扩大维护范围。
 
 自定义 Feed 统一从 `feeds.custom.conf` 解析并在每轮冻结 commit。同名 `packages` 条目明确覆盖 Lean 默认 packages 为 OpenWrt 官方 master；`small`、`kenzo`、`sbwml` 使用用户指定上游，PassWall 使用 canonical `Openwrt-Passwall` 组织。配置中的 `main`/`master`/默认分支是浮动跟踪策略，不是永久版本锁；incoming source-lock 必须逐项匹配这些静态身份。
+
+官方 source-upstreams 策略及受限安全配方 overlay 见[现有架构 §6.1.1](docs/CON-001-architecture.md#611-来源分层与原始源码持续追踪)。保留 Lean/fw3/内核 ABI 合同，只对可验证真正上游直接锁版本与 hash；其余来源差异通过实装 provenance 观察，不盲升。
 
 ## 固件内容与边界
 
