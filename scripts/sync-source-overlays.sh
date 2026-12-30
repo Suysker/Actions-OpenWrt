@@ -31,7 +31,8 @@ declare -A overlay_commits=()
 declare -A overlay_sources=()
 declare -A overlay_kinds=()
 declare -A overlay_targets=()
-while IFS=$'\t' read -r record identifier first second third; do
+declare -A overlay_policies=()
+while IFS=$'\t' read -r record identifier first second third policy; do
   case "$record" in
     R)
       overlay_ids+=("$identifier")
@@ -42,6 +43,7 @@ while IFS=$'\t' read -r record identifier first second third; do
       overlay_sources["$identifier"]+="$second"$'\n'
       overlay_kinds["$identifier|$second"]="$first"
       overlay_targets["$identifier|$second"]="$third"
+      overlay_policies["$identifier|$second"]="$policy"
       ;;
     *)
       echo "::error::Invalid source overlay manifest record" >&2
@@ -73,7 +75,7 @@ for identifier in "${overlay_ids[@]}"; do
     mapping_key="$identifier|$source_relative"
     source_kind="${overlay_kinds[$mapping_key]:-}"
     case "$source_kind" in
-      tree) sparse_path="$source_relative" ;;
+      tree|recipe-source) sparse_path="$source_relative" ;;
       file) sparse_path="${source_relative%/*}" ;;
       *)
         echo "::error::Source overlay mapping has an invalid kind: $identifier:$source_relative" >&2
@@ -102,7 +104,7 @@ for identifier in "${overlay_ids[@]}"; do
     mapping_key="$identifier|$source_relative"
     source_kind="${overlay_kinds[$mapping_key]:-}"
     case "$source_kind" in
-      tree) [ -d "$source" ] ;;
+      tree|recipe-source) [ -d "$source" ] ;;
       file) [ -f "$source" ] && [ ! -L "$source" ] ;;
       *) false ;;
     esac || {
@@ -125,8 +127,13 @@ for identifier in "${overlay_ids[@]}"; do
         ;;
     esac
     target_resolved="$target_parent/$(basename "$target")"
-    rm -rf -- "$target_resolved"
-    cp -a "$source" "$target_resolved"
+    if [ "$source_kind" = recipe-source ]; then
+      python3 "$repo_root/scripts/sync_recipe_source.py" "$source" "$target_resolved" \
+        "${overlay_policies[$mapping_key]}"
+    else
+      rm -rf -- "$target_resolved"
+      cp -a "$source" "$target_resolved"
+    fi
     synced+=("$identifier:$source_kind:$source_relative->$target_relative")
   done
 done

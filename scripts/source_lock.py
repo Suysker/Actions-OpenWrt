@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import hashlib
+import html.parser
 import json
 import os
 import pathlib
@@ -263,7 +264,7 @@ def require_overlay_path(
     ):
         raise ResolutionError(f"unsafe {label}: {value!r}")
     if target:
-        if target_kind == "tree":
+        if target_kind in {"tree", "recipe-source"}:
             supported = (
                 path.parts[0] == "package" and len(path.parts) >= 3
             ) or (
@@ -355,14 +356,15 @@ def load_source_overlay_contracts(
         mappings: list[dict[str, str]] = []
         for mapping_index, mapping in enumerate(raw_mappings, start=1):
             mapping_label = f"{label} mapping {mapping_index}"
-            if not isinstance(mapping, dict) or set(mapping) != {
-                "kind",
-                "source",
-                "target",
-            }:
+            if not isinstance(mapping, dict):
                 raise ResolutionError(f"{mapping_label} has invalid fields")
-            kind = mapping["kind"]
-            if kind not in {"tree", "file"}:
+            kind = mapping.get("kind")
+            fields = {"kind", "source", "target"}
+            if kind == "recipe-source":
+                fields |= {"patch_policy", "recipe_contract"}
+            if set(mapping) != fields:
+                raise ResolutionError(f"{mapping_label} has invalid fields")
+            if kind not in {"tree", "file", "recipe-source"}:
                 raise ResolutionError(f"{mapping_label} has an invalid kind")
             source = require_overlay_path(mapping["source"], f"{mapping_label} source")
             target_path = require_overlay_path(
@@ -384,9 +386,23 @@ def load_source_overlay_contracts(
                 )
             sources.add(source)
             targets.add(target_path)
-            mappings.append(
-                {"kind": kind, "source": source, "target": target_path}
-            )
+            if kind == "recipe-source":
+                if not (source.startswith("package/") and target_path.startswith("package/")):
+                    raise ResolutionError(f"{mapping_label}: recipe-source is restricted to core packages")
+                policy, recipe = mapping["patch_policy"], mapping["recipe_contract"]
+                if not isinstance(policy, dict) or not isinstance(recipe, dict) or set(recipe) != {
+                    "local_sha256", "upstream_sha256", "local_source_sha256"
+                }:
+                    raise ResolutionError(f"{mapping_label}: invalid recipe/patch policy")
+                for digest in recipe.values():
+                    require_sha256(digest, mapping_label)
+                for name, entry in policy.items():
+                    if (not re.fullmatch(r"[A-Za-z0-9_.+-]+\.patch", name)
+                        or not isinstance(entry, dict) or set(entry) != {"sha256", "action"}
+                        or entry["action"] not in {"replace", "drop", "keep"}):
+                        raise ResolutionError(f"{mapping_label}: invalid patch policy for {name!r}")
+                    require_sha256(entry["sha256"], mapping_label)
+            mappings.append(mapping)
         result.append(
             {
                 "id": identifier,
@@ -646,6 +662,148 @@ def resolve_geodata(
     }
 
 
+def load_source_upstreams(repo_root: pathlib.Path) -> dict[str, dict[str, Any]]:
+    policy = json.loads((repo_root / "profiles/common/source-upstreams.json").read_text())
+    if not isinstance(policy, dict) or set(policy) != {"schema", "sources"} or policy["schema"] != 1:
+        raise ResolutionError("invalid source-upstreams policy")
+    sources = policy["sources"]
+    if not isinstance(sources, dict) or not sources:
+        raise ResolutionError("source-upstreams has no entries")
+    for name, item in sources.items():
+        if (not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name)
+            or not isinstance(item, dict)
+            or item.get("mode") not in {"direct", "observe", "observe-index"}
+            or set(item) != ({"repository", "mode", "tag_prefix", "version_line", "tag_version_separator"}
+                | ({"archive_suffix"} if item["mode"] == "observe-index" else set()))
+            or not re.fullmatch(r"[A-Za-z0-9_-]*", item["tag_prefix"])
+            or item["tag_version_separator"] not in {".", "_"}
+            or (item["version_line"] is not None and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", item["version_line"]))):
+            raise ResolutionError(f"invalid canonical source policy for {name}")
+        if item["mode"] == "observe-index":
+            parsed = urllib.parse.urlparse(item["repository"])
+            if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+                or parsed.port or parsed.query or parsed.fragment
+                or item["archive_suffix"] not in {".tar.gz", ".tar.bz2", ".tar.xz"}):
+                raise ResolutionError(f"invalid official source index for {name}")
+        elif not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", item["repository"]):
+            raise ResolutionError(f"invalid upstream repository for {name}")
+        if item["mode"] == "direct" and item["tag_version_separator"] != ".":
+            raise ResolutionError(f"direct source must match the current tarball recipe: {name}")
+    return sources
+
+
+def canonical_release_version(tag: str, policy: dict[str, Any]) -> str | None:
+    prefix = policy["tag_prefix"]
+    separator = policy["tag_version_separator"]
+    if not isinstance(tag, str) or not tag.startswith(prefix):
+        return None
+    value = tag[len(prefix):]
+    suffix = policy.get("archive_suffix")
+    if suffix:
+        if not value.endswith(suffix):
+            return None
+        value = value.removesuffix(suffix)
+    value = value.replace(separator, ".")
+    return value if re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", value) else None
+
+
+def source_archive_url(policy: dict[str, Any], tag: str) -> str:
+    return f"https://codeload.github.com/{policy['repository']}/tar.gz/refs/tags/{tag}?"
+
+
+def matches_version_line(version: str, line: str | None) -> bool:
+    return line is None or version.startswith(line + ".")
+
+
+def resolve_source_index(policy: dict[str, Any]) -> dict[str, Any]:
+    class Links(html.parser.HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.tags: set[str] = set()
+        def handle_starttag(self, tag, attrs):
+            if tag == "a":
+                href = dict(attrs).get("href") or ""
+                self.tags.add(urllib.parse.urlparse(href).path.rsplit("/", 1)[-1])
+    parser = Links()
+    parser.feed(download_text(policy["repository"]))
+    releases = []
+    for tag in parser.tags:
+        version = canonical_release_version(tag, policy)
+        if version:
+            releases.append((tuple(map(int, version.split("."))), version, tag))
+    if not releases:
+        raise ResolutionError(f"official source index contains no stable releases: {policy['repository']}")
+    _, latest_version, latest_tag = max(releases)
+    candidates = [item for item in releases if matches_version_line(item[1], policy["version_line"])]
+    if not candidates:
+        raise ResolutionError(f"official source index has no supported version line: {policy['repository']}")
+    _, version, tag = max(candidates)
+    return {"policy": "observe-index-stable", "version": version, "tag": tag,
+            "latest_version": latest_version, "latest_tag": latest_tag, "index_url": policy["repository"]}
+
+
+def resolve_canonical_source(policy: dict[str, Any]) -> dict[str, Any]:
+    if policy["mode"] == "observe-index":
+        return resolve_source_index(policy)
+    repo = policy["repository"]
+    # GitHub's latest release is not necessarily compatible with the
+    # installed client/API. Record it even if a newer major is deferred.
+    release = github_release(repo, None)
+    latest_tag = release["tag_name"]
+    latest_version = canonical_release_version(latest_tag, policy)
+    if latest_version is None:
+        raise ResolutionError(f"unrecognized official stable tag for {repo}: {latest_tag}")
+    line = policy["version_line"]
+    version, tag = latest_version, latest_tag
+    if not matches_version_line(latest_version, line):
+        releases = api_json(f"https://api.github.com/repos/{repo}/releases?per_page=100")
+        if not isinstance(releases, list):
+            raise ResolutionError(f"invalid release listing for {repo}")
+        candidates = []
+        for item in releases:
+            if not isinstance(item, dict) or item.get("draft") or item.get("prerelease"):
+                continue
+            candidate = canonical_release_version(item.get("tag_name"), policy)
+            if candidate is not None and matches_version_line(candidate, line):
+                candidates.append((tuple(map(int, candidate.split("."))), candidate, item["tag_name"]))
+        if not candidates:
+            raise ResolutionError(f"no verified stable release for {repo} line {line}; do not jump major")
+        _, version, tag = max(candidates)
+    entry = {
+        "policy": "direct-stable" if policy["mode"] == "direct" else "observe-stable",
+        "version": version, "tag": tag, "latest_version": latest_version, "latest_tag": latest_tag,
+        "tag_commit": resolve_tag_commit(f"https://github.com/{repo}.git", tag),
+    }
+    if policy["mode"] == "direct":
+        entry["url"] = source_archive_url(policy, tag)
+        entry["sha256"] = download_sha256(entry["url"])
+    return entry
+
+
+def validate_canonical_source(name: str, entry: Any, policy: dict[str, Any]) -> None:
+    fields = {"policy", "version", "tag", "latest_version", "latest_tag"}
+    mode = policy["mode"]
+    fields |= {"index_url"} if mode == "observe-index" else {"tag_commit"}
+    if mode == "direct":
+        fields |= {"url", "sha256"}
+    if not isinstance(entry, dict) or set(entry) != fields or entry["policy"] != mode + "-stable":
+        raise ResolutionError(f"invalid canonical release entry for {name}")
+    for tag_field, version_field in (("tag", "version"), ("latest_tag", "latest_version")):
+        if canonical_release_version(entry[tag_field], policy) != entry[version_field]:
+            raise ResolutionError(f"invalid canonical release tag/version for {name}")
+    line = policy["version_line"]
+    if not matches_version_line(entry["version"], line):
+        raise ResolutionError(f"canonical source {name} jumped supported version line")
+    if mode == "observe-index":
+        if entry["index_url"] != policy["repository"]:
+            raise ResolutionError(f"canonical source {name} index differs from contract")
+    else:
+        require_sha1(entry["tag_commit"], f"{name} tag commit")
+    if mode == "direct":
+        if entry["url"] != source_archive_url(policy, entry["tag"]):
+            raise ResolutionError(f"canonical source {name} url differs from official release")
+        require_sha256(entry["sha256"], f"{name} source archive")
+
 def tree_digest(paths: Iterable[pathlib.Path], root: pathlib.Path) -> str:
     digest = hashlib.sha256()
     seen: set[str] = set()
@@ -702,6 +860,13 @@ def repository_tree_files(repo_url: str, commit: str) -> set[str]:
             run("git", "-C", directory, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", repo_url, commit)
             tree = run("git", "-C", directory, "ls-tree", "-rz", commit)
         return {entry.split("\t", 1)[1] for entry in tree.split("\0") if entry and entry.split(" ", 2)[1] == "blob"}
+    return set(github_tree_blobs(repo_url, commit))
+
+
+def github_tree_blobs(repo_url: str, commit: str) -> dict[str, str]:
+    host, slug = repository_location(repo_url)
+    if host not in {"github.com", "www.github.com"}:
+        raise ResolutionError("recipe-source requires a GitHub immutable tree")
     tree = api_json(
         f"https://api.github.com/repos/{slug}/git/trees/{commit}?recursive=1"
     )
@@ -712,7 +877,7 @@ def repository_tree_files(repo_url: str, commit: str) -> set[str]:
         raise ResolutionError(f"invalid Git tree response for {repo_url}@{commit}")
     if tree["truncated"]:
         raise ResolutionError(f"Git tree is truncated for {repo_url}@{commit}")
-    files = set()
+    files = {}
     for entry in tree["tree"]:
         if (
             not isinstance(entry, dict) or entry.get("type") not in ("blob", "tree", "commit")
@@ -720,8 +885,23 @@ def repository_tree_files(repo_url: str, commit: str) -> set[str]:
         ):
             raise ResolutionError(f"invalid Git tree entry for {repo_url}@{commit}")
         if entry["type"] == "blob":
-            files.add(entry["path"])
+            files[entry["path"]] = entry.get("sha", "")
     return files
+
+
+def recipe_source_digest(mappings: list[dict[str, Any]], blobs: dict[str, str]) -> str:
+    # Only the explicitly selected upstream package trees affect the daily
+    # urgent boundary. Unrelated core commits do not cause builds.
+    paths = {path: digest for path, digest in blobs.items() if any(
+        mapping["kind"] == "recipe-source" and path.startswith(mapping["source"] + "/")
+        for mapping in mappings
+    )}
+    for mapping in mappings:
+        if mapping["kind"] == "recipe-source" and mapping["source"] + "/Makefile" not in paths:
+            raise ResolutionError(f"recipe-source misses Makefile: {mapping['source']}")
+    for path, digest in paths.items():
+        require_sha1(digest, path)
+    return hashlib.sha256(json.dumps(paths, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def expand_series_template(value: str, kernel_series: str, label: str) -> str:
@@ -984,7 +1164,7 @@ def _artifact_compatibility_identity(entry: Any) -> Any:
         return entry
     identity: dict[str, Any] = {"policy": entry.get("policy")}
     version = entry.get("version")
-    if isinstance(version, str) and (match := SEMVER_RE.fullmatch(version)):
+    if isinstance(version, str) and (match := re.fullmatch(r"(\d+)\.(\d+)(?:\.\d+)?", version)):
         identity["semantic_line"] = f"{match.group(1)}.{match.group(2)}"
     return identity
 
@@ -1030,6 +1210,9 @@ def update_compatibility_projection(lock: dict[str, Any]) -> dict[str, Any]:
         "artifact-compatibility-line": {
             name: _artifact_compatibility_identity(entry)
             for name, entry in sorted(lock.get("upstream_artifacts", {}).items())
+            if not (isinstance(entry, dict) and entry.get("policy") in {
+                "observe-stable", "observe-index-stable"
+            })
         },
         "profile-kernel-compatibility": {
             name: {
@@ -1067,15 +1250,19 @@ def update_impact(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate_upstream_artifacts(
-    artifacts: Any, geodata_contracts: tuple[dict[str, str], ...]
+    artifacts: Any, geodata_contracts: tuple[dict[str, str], ...],
+    source_upstreams: dict[str, dict[str, Any]],
 ) -> None:
     expected_components = {"haproxy", "adguardhome"} | {
         contract["id"] for contract in geodata_contracts
-    }
+    } | set(source_upstreams)
     if not isinstance(artifacts, dict) or set(artifacts) != expected_components:
         raise ResolutionError(
             "source-lock controlled artifact set differs from the source contract"
         )
+
+    for name, policy in source_upstreams.items():
+        validate_canonical_source(name, artifacts[name], policy)
 
     haproxy = artifacts["haproxy"]
     version = haproxy.get("version", "")
@@ -1146,14 +1333,13 @@ def validate_source_overlays(value: Any, repo_root: pathlib.Path) -> None:
     for contract in overlay_contracts:
         identifier = contract["id"]
         entry = value[identifier]
-        if not isinstance(entry, dict) or set(entry) != {
-            "url",
-            "requested_ref",
-            "resolved_ref",
-            "commit",
-            "mappings",
-        }:
+        expected = {"url", "requested_ref", "resolved_ref", "commit", "mappings"}
+        if any(mapping["kind"] == "recipe-source" for mapping in contract["mappings"]):
+            expected.add("security_content_sha256")
+        if not isinstance(entry, dict) or set(entry) != expected:
             raise ResolutionError(f"source overlay {identifier} has invalid lock fields")
+        if "security_content_sha256" in expected:
+            require_sha256(entry["security_content_sha256"], f"source overlay {identifier} content")
         if entry["url"] != contract["url"]:
             raise ResolutionError(f"source overlay {identifier} repository differs")
         if entry["requested_ref"] != contract["requested_ref"]:
@@ -1280,8 +1466,11 @@ def render_source_overlay_manifest(lock: dict[str, Any]) -> str:
                     mapping["kind"],
                     mapping["source"],
                     mapping["target"],
+                    json.dumps({key: mapping[key] for key in ("patch_policy", "recipe_contract")},
+                               separators=(",", ":"), sort_keys=True)
+                    if mapping["kind"] == "recipe-source" else "",
                 )
-            )
+            ).rstrip("\t")
             for mapping in entry["mappings"]
         )
     return "\n".join(lines) + "\n"
@@ -1416,6 +1605,9 @@ def render_lock_summary(lock: dict[str, Any]) -> str:
     )
     lines.extend(
         f"Artifact {name}: {artifact.get('version', artifact.get('tag'))}"
+        + (f" (observe only; latest {artifact['latest_version']})" if artifact.get("policy") in {"observe-stable", "observe-index-stable"}
+           else f" (newer release {artifact['latest_version']} needs major-line review)"
+           if artifact.get("latest_version") and artifact["latest_version"] != artifact.get("version") else "")
         for name, artifact in sorted(lock["upstream_artifacts"].items())
     )
     lines.extend(
@@ -1461,7 +1653,8 @@ def validate_lock(
     require_sha1(lock.get("openwrt", {}).get("commit", ""), "OpenWrt commit")
     validate_locked_feeds(lock.get("feeds"), repo_root)
     validate_source_overlays(lock.get("source_overlays"), repo_root)
-    validate_upstream_artifacts(lock.get("upstream_artifacts"), geodata_contracts)
+    validate_upstream_artifacts(lock.get("upstream_artifacts"), geodata_contracts,
+                                load_source_upstreams(repo_root))
     profiles = lock.get("profiles")
     if not isinstance(profiles, dict) or not profiles:
         raise ResolutionError("source-lock contains no profiles")
@@ -1712,7 +1905,12 @@ def resolve(
     for contract in load_source_overlay_contracts(repo_root):
         identifier = contract["id"]
         resolved = resolve_git_ref(contract["url"], contract["requested_ref"])
-        overlay_files = repository_tree_files(resolved["url"], resolved["commit"])
+        if any(mapping["kind"] == "recipe-source" for mapping in contract["mappings"]):
+            blobs = github_tree_blobs(resolved["url"], resolved["commit"])
+            overlay_files = set(blobs)
+            resolved["security_content_sha256"] = recipe_source_digest(contract["mappings"], blobs)
+        else:
+            overlay_files = repository_tree_files(resolved["url"], resolved["commit"])
         missing_sources = []
         for mapping in contract["mappings"]:
             source = mapping["source"]
@@ -1823,6 +2021,7 @@ def resolve(
             "haproxy": resolve_haproxy(),
             "adguardhome": resolve_adguardhome(),
             **geodata_artifacts,
+            **{name: resolve_canonical_source(policy) for name, policy in load_source_upstreams(repo_root).items()},
         },
         "profiles": profile_entries,
         "kernel_features": {
@@ -1839,15 +2038,33 @@ def resolve(
     return lock
 
 
-def load_lock(path: pathlib.Path) -> dict[str, Any]:
+def read_lock(path: pathlib.Path) -> dict[str, Any]:
+    """Read immutable historical evidence without asserting today's recipe set."""
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ResolutionError(f"cannot read source lock {path}: {exc}") from exc
     if not isinstance(value, dict):
         raise ResolutionError(f"source lock {path} is not a JSON object")
+    return value
+
+
+def load_lock(path: pathlib.Path) -> dict[str, Any]:
+    value = read_lock(path)
     validate_lock(value)
     return value
+
+
+def historical_projection(path: pathlib.Path) -> dict[str, Any]:
+    lock = read_lock(path)
+    # Old Releases remain valid baseline evidence even after an intentional
+    # policy change. Never apply historical inputs to a new build.
+    if lock.get("schema") != SOURCE_LOCK_SCHEMA or not all(
+        isinstance(lock.get(key), dict) for key in
+        ("openwrt", "feeds", "source_overlays", "upstream_artifacts", "profiles", "kernel_features")
+    ):
+        raise ResolutionError("historical Release lock has an unsupported shape")
+    return update_compatibility_projection(lock)
 
 
 def parse_profiles(raw: str) -> list[str]:
@@ -1905,7 +2122,7 @@ def main(argv: list[str]) -> int:
         print(f"changed {old_digest} -> {new_digest}")
         return 1
     if command == "update-projection" and len(argv) == 3:
-        projection = update_compatibility_projection(load_lock(pathlib.Path(argv[2])))
+        projection = historical_projection(pathlib.Path(argv[2]))
         print(json.dumps(projection, sort_keys=True, ensure_ascii=False, indent=2))
         return 0
     if command == "update-impact" and len(argv) == 4:

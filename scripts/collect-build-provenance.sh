@@ -153,7 +153,7 @@ PYTHONPATH="$repo_root/scripts" python3 - \
   "$locked_kernel_version" "$locked_kernel_source_sha256" \
   "${toolchain_gcc#"$openwrt"/}" "$gcc_version" "$gcc_banner" \
   "$artifact_report" "$patch_report" "$runner_report" "$module_records" \
-  "$output/build-provenance.json" "$openwrt/package/network/services/uhttpd/Makefile" <<'PY'
+  "$output/build-provenance.json" "$openwrt/package/network/services/uhttpd/Makefile" "$openwrt" <<'PY'
 import datetime as dt
 import json
 import pathlib
@@ -161,6 +161,7 @@ import sys
 
 import source_lock
 import uhttpd_security
+import installed_sources
 
 (
     profile,
@@ -179,6 +180,7 @@ import uhttpd_security
     modules_path,
     output_path,
     uhttpd_recipe,
+    openwrt_root,
 ) = sys.argv[1:]
 
 
@@ -240,6 +242,10 @@ for raw in pathlib.Path(modules_path).read_text(encoding="utf-8").splitlines():
         entry["version"] = version
     modules[kind].append(entry)
 
+artifact_dir = pathlib.Path(output_path).parent
+manifest_path, = artifact_dir.glob("*.manifest")
+sbom_paths = sorted(set(artifact_dir.glob("*.bom.cdx.json")) | set(artifact_dir.glob("*sbom*.json")))
+inventory = installed_sources.build_inventory(pathlib.Path(openwrt_root), manifest_path.read_text(), sbom_paths, lock, profile, artifact_overrides)
 report = {
     "schema": 2,
     "profile": profile,
@@ -256,6 +262,7 @@ report = {
     },
     "build_inputs": {
         "uhttpd": uhttpd_security.prove_source(pathlib.Path(uhttpd_recipe)),
+        "installed_sources": inventory,
         "artifact_overrides": artifact_overrides,
         "patches": patches,
         "runner": runner,

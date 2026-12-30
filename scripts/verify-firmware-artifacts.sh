@@ -109,6 +109,7 @@ import sys
 
 import source_lock
 import uhttpd_security
+import installed_sources
 from profile_model import (
     load_forbidden,
     load_required,
@@ -214,6 +215,7 @@ if not isinstance(overrides, dict):
     raise SystemExit("::error::Artifact override evidence is invalid")
 if overrides.get("source_lock_digest") != expected_digest:
     raise SystemExit("::error::Artifact override evidence has the wrong source-lock digest")
+installed_sources.verify_inventory(inputs.get("installed_sources"), manifest.read_text(), sbom_paths, lock, profile, overrides)
 patches = inputs.get("patches", {})
 if not isinstance(patches, dict):
     raise SystemExit("::error::Build provenance patch evidence is invalid")
