@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: Profile directory name, or all for a production Release
+        description: Profile directory name, all for a production Release, or all-verify for dual-target verification without publication
         required: true
         default: all
         type: string
@@ -73,9 +73,9 @@ jobs:
             echo '::error::No device profiles were discovered'
             exit 2
           }
-          if [ "$requested" = all ]; then
+          if [ "$requested" = all ] || [ "$requested" = all-verify ]; then
             selected=("${available[@]}")
-            publish=true
+            if [ "$requested" = all ]; then publish=true; else publish=false; fi
           else
             selected=()
             for profile in "${available[@]}"; do
