@@ -1,0 +1,427 @@
+{
+  "artifact-compatibility-line": {
+    "adguardhome": {
+      "policy": "latest-stable",
+      "semantic_line": "1.0"
+    },
+    "ddns-go": {
+      "policy": "direct-stable",
+      "semantic_line": "7.0"
+    },
+    "geoip": {
+      "policy": "latest-stable"
+    },
+    "geosite": {
+      "policy": "latest-stable"
+    },
+    "haproxy": {
+      "policy": "latest-lts",
+      "semantic_line": "3.4"
+    },
+    "mosdns": {
+      "policy": "direct-stable",
+      "semantic_line": "5.3"
+    },
+    "smartdns": {
+      "policy": "direct-stable",
+      "semantic_line": "48.5"
+    },
+    "xray-core": {
+      "policy": "direct-stable",
+      "semantic_line": "26.12"
+    }
+  },
+  "bbr3-compatibility": {
+    "algorithm": {
+      "commit": "90210de4b779d40496dee0b89081780eeddf2a60",
+      "module_version": 3,
+      "requested_ref": "v3",
+      "resolved_ref": "refs/heads/v3",
+      "runtime_name": "bbr",
+      "url": "https://github.com/google/bbr.git"
+    },
+    "ports": {
+      "6.18": {
+        "install_directory": "backport-6.18",
+        "origin_ref": "master",
+        "origin_url": "https://github.com/sbwml/r4s_build_script.git",
+        "patches": [
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0001-net-tcp_bbr-broaden-app-limited-rate-sample-detectio.patch",
+            "install_name": "010-bbr3-0001-net-tcp_bbr-broaden-app-limited-rate-sample-detectio.patch",
+            "order": 1,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0001-net-tcp_bbr-broaden-app-limited-rate-sample-detectio.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0002-net-tcp_bbr-v2-shrink-delivered_mstamp-first_tx_msta.patch",
+            "install_name": "010-bbr3-0002-net-tcp_bbr-v2-shrink-delivered_mstamp-first_tx_msta.patch",
+            "order": 2,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0002-net-tcp_bbr-v2-shrink-delivered_mstamp-first_tx_msta.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0003-net-tcp_bbr-v2-snapshot-packets-in-flight-at-transmi.patch",
+            "install_name": "010-bbr3-0003-net-tcp_bbr-v2-snapshot-packets-in-flight-at-transmi.patch",
+            "order": 3,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0003-net-tcp_bbr-v2-snapshot-packets-in-flight-at-transmi.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0004-net-tcp_bbr-v2-count-packets-lost-over-TCP-rate-samp.patch",
+            "install_name": "010-bbr3-0004-net-tcp_bbr-v2-count-packets-lost-over-TCP-rate-samp.patch",
+            "order": 4,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0004-net-tcp_bbr-v2-count-packets-lost-over-TCP-rate-samp.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0005-net-tcp_bbr-v2-export-FLAG_ECE-in-rate_sample.is_ece.patch",
+            "install_name": "010-bbr3-0005-net-tcp_bbr-v2-export-FLAG_ECE-in-rate_sample.is_ece.patch",
+            "order": 5,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0005-net-tcp_bbr-v2-export-FLAG_ECE-in-rate_sample.is_ece.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0006-net-tcp_bbr-v2-introduce-ca_ops-skb_marked_lost-CC-m.patch",
+            "install_name": "010-bbr3-0006-net-tcp_bbr-v2-introduce-ca_ops-skb_marked_lost-CC-m.patch",
+            "order": 6,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0006-net-tcp_bbr-v2-introduce-ca_ops-skb_marked_lost-CC-m.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0007-net-tcp_bbr-v2-adjust-skb-tx.in_flight-upon-merge-in.patch",
+            "install_name": "010-bbr3-0007-net-tcp_bbr-v2-adjust-skb-tx.in_flight-upon-merge-in.patch",
+            "order": 7,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0007-net-tcp_bbr-v2-adjust-skb-tx.in_flight-upon-merge-in.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0008-net-tcp_bbr-v2-adjust-skb-tx.in_flight-upon-split-in.patch",
+            "install_name": "010-bbr3-0008-net-tcp_bbr-v2-adjust-skb-tx.in_flight-upon-split-in.patch",
+            "order": 8,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0008-net-tcp_bbr-v2-adjust-skb-tx.in_flight-upon-split-in.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0009-net-tcp-add-new-ca-opts-flag-TCP_CONG_WANTS_CE_EVENT.patch",
+            "install_name": "010-bbr3-0009-net-tcp-add-new-ca-opts-flag-TCP_CONG_WANTS_CE_EVENT.patch",
+            "order": 9,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0009-net-tcp-add-new-ca-opts-flag-TCP_CONG_WANTS_CE_EVENT.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0010-net-tcp-re-generalize-TSO-sizing-in-TCP-CC-module-AP.patch",
+            "install_name": "010-bbr3-0010-net-tcp-re-generalize-TSO-sizing-in-TCP-CC-module-AP.patch",
+            "order": 10,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0010-net-tcp-re-generalize-TSO-sizing-in-TCP-CC-module-AP.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0011-net-tcp-add-fast_ack_mode-1-skip-rwin-check-in-tcp_f.patch",
+            "install_name": "010-bbr3-0011-net-tcp-add-fast_ack_mode-1-skip-rwin-check-in-tcp_f.patch",
+            "order": 11,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0011-net-tcp-add-fast_ack_mode-1-skip-rwin-check-in-tcp_f.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0012-net-tcp_bbr-v2-record-app-limited-status-of-TLP-repa.patch",
+            "install_name": "010-bbr3-0012-net-tcp_bbr-v2-record-app-limited-status-of-TLP-repa.patch",
+            "order": 12,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0012-net-tcp_bbr-v2-record-app-limited-status-of-TLP-repa.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0013-net-tcp_bbr-v2-inform-CC-module-of-losses-repaired-b.patch",
+            "install_name": "010-bbr3-0013-net-tcp_bbr-v2-inform-CC-module-of-losses-repaired-b.patch",
+            "order": 13,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0013-net-tcp_bbr-v2-inform-CC-module-of-losses-repaired-b.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0014-net-tcp_bbr-v2-introduce-is_acking_tlp_retrans_seq-i.patch",
+            "install_name": "010-bbr3-0014-net-tcp_bbr-v2-introduce-is_acking_tlp_retrans_seq-i.patch",
+            "order": 14,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0014-net-tcp_bbr-v2-introduce-is_acking_tlp_retrans_seq-i.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0015-tcp-introduce-per-route-feature-RTAX_FEATURE_ECN_LOW.patch",
+            "install_name": "010-bbr3-0015-tcp-introduce-per-route-feature-RTAX_FEATURE_ECN_LOW.patch",
+            "order": 15,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0015-tcp-introduce-per-route-feature-RTAX_FEATURE_ECN_LOW.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0016-net-tcp_bbr-v3-update-TCP-bbr-congestion-control-mod.patch",
+            "install_name": "010-bbr3-0016-net-tcp_bbr-v3-update-TCP-bbr-congestion-control-mod.patch",
+            "order": 16,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0016-net-tcp_bbr-v3-update-TCP-bbr-congestion-control-mod.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0017-net-tcp_bbr-v3-ensure-ECN-enabled-BBR-flows-set-ECT-.patch",
+            "install_name": "010-bbr3-0017-net-tcp_bbr-v3-ensure-ECN-enabled-BBR-flows-set-ECT-.patch",
+            "order": 17,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0017-net-tcp_bbr-v3-ensure-ECN-enabled-BBR-flows-set-ECT-.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0018-tcp-export-TCPI_OPT_ECN_LOW-in-tcp_info-tcpi_options.patch",
+            "install_name": "010-bbr3-0018-tcp-export-TCPI_OPT_ECN_LOW-in-tcp_info-tcpi_options.patch",
+            "order": 18,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0018-tcp-export-TCPI_OPT_ECN_LOW-in-tcp_info-tcpi_options.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0019-x86-cfi-bpf-Add-tso_segs-and-skb_marked_lost-to-bpf_.patch",
+            "install_name": "010-bbr3-0019-x86-cfi-bpf-Add-tso_segs-and-skb_marked_lost-to-bpf_.patch",
+            "order": 19,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0019-x86-cfi-bpf-Add-tso_segs-and-skb_marked_lost-to-bpf_.patch"
+          },
+          {
+            "artifact_path": "bbr3/6.18/010-bbr3-0020-net-tcp_bbr-v3-silence-Wconstant-logical-operand.patch",
+            "install_name": "010-bbr3-0020-net-tcp_bbr-v3-silence-Wconstant-logical-operand.patch",
+            "order": 20,
+            "origin_path": "openwrt/patch/kernel-6.18/bbr3/010-bbr3-0020-net-tcp_bbr-v3-silence-Wconstant-logical-operand.patch"
+          }
+        ],
+        "provider": "sbwml-series"
+      },
+      "7.3": {
+        "install_directory": "hack-7.3",
+        "origin_ref": "master",
+        "origin_url": "https://gitlab.com/xanmod/linux-patches.git",
+        "patches": [
+          {
+            "artifact_path": "bbr3/7.3/0001-bbrv3.patch",
+            "install_name": "995-bbrv3.patch",
+            "order": 1,
+            "origin_path": "linux-7.3.y-xanmod/net/tcp/0001-tcp_bbr-v3-update-TCP-bbr-congestion-control-module-.patch"
+          }
+        ],
+        "provider": "xanmod-single"
+      }
+    }
+  },
+  "feed-source-identity": {
+    "helloworld": {
+      "order": 4,
+      "origin": "default",
+      "requested_ref": "HEAD",
+      "resolved_ref": "refs/heads/dev",
+      "type": "src-git",
+      "url": "https://github.com/fw876/helloworld.git"
+    },
+    "kenzo": {
+      "order": 1,
+      "origin": "custom",
+      "requested_ref": "HEAD",
+      "resolved_ref": "refs/heads/master",
+      "type": "src-git",
+      "url": "https://github.com/kenzok8/openwrt-packages.git"
+    },
+    "luci": {
+      "order": 1,
+      "origin": "default",
+      "requested_ref": "openwrt-25.12",
+      "resolved_ref": "refs/heads/openwrt-25.12",
+      "type": "src-git",
+      "url": "https://github.com/coolsnowwolf/luci.git"
+    },
+    "packages": {
+      "order": 5,
+      "origin": "custom",
+      "requested_ref": "master",
+      "resolved_ref": "refs/heads/master",
+      "type": "src-git",
+      "url": "https://github.com/openwrt/packages.git"
+    },
+    "passwall": {
+      "order": 4,
+      "origin": "custom",
+      "requested_ref": "main",
+      "resolved_ref": "refs/heads/main",
+      "type": "src-git",
+      "url": "https://github.com/Openwrt-Passwall/openwrt-passwall.git"
+    },
+    "routing": {
+      "order": 2,
+      "origin": "default",
+      "requested_ref": "HEAD",
+      "resolved_ref": "refs/heads/main",
+      "type": "src-git",
+      "url": "https://github.com/coolsnowwolf/routing.git"
+    },
+    "sbwml": {
+      "order": 2,
+      "origin": "custom",
+      "requested_ref": "HEAD",
+      "resolved_ref": "refs/heads/v5",
+      "type": "src-git",
+      "url": "https://github.com/sbwml/luci-app-mosdns.git"
+    },
+    "small": {
+      "order": 0,
+      "origin": "custom",
+      "requested_ref": "HEAD",
+      "resolved_ref": "refs/heads/master",
+      "type": "src-git",
+      "url": "https://github.com/kenzok8/small.git"
+    },
+    "telephony": {
+      "order": 3,
+      "origin": "default",
+      "requested_ref": "HEAD",
+      "resolved_ref": "refs/heads/master",
+      "type": "src-git",
+      "url": "https://github.com/coolsnowwolf/telephony.git"
+    },
+    "video": {
+      "order": 5,
+      "origin": "default",
+      "requested_ref": "HEAD",
+      "resolved_ref": "refs/heads/master",
+      "type": "src-git",
+      "url": "https://github.com/coolsnowwolf/video"
+    },
+    "xiaorouji": {
+      "order": 3,
+      "origin": "custom",
+      "requested_ref": "main",
+      "resolved_ref": "refs/heads/main",
+      "type": "src-git",
+      "url": "https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git"
+    }
+  },
+  "openwrt-source-identity": {
+    "requested_ref": "master",
+    "resolved_ref": "refs/heads/master",
+    "url": "https://github.com/coolsnowwolf/lede.git"
+  },
+  "profile-kernel-compatibility": {
+    "r4s": {
+      "image_pattern": "*friendlyarm_nanopi-r4s*squashfs*sysupgrade.img.gz",
+      "kernel_channel": "stable",
+      "kernel_series": "6.18",
+      "kernel_target": "rockchip",
+      "target_check_regex": "^CONFIG_TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r4s=y$"
+    },
+    "x86-n5105-pve": {
+      "image_pattern": "*x86-64-generic-squashfs-combined-efi.img.gz",
+      "kernel_channel": "testing",
+      "kernel_series": "7.3",
+      "kernel_target": "x86",
+      "target_check_regex": "^CONFIG_TARGET_x86_64_DEVICE_generic=y$"
+    }
+  },
+  "source-overlay-identity": {
+    "openwrt-core": {
+      "mappings": [
+        {
+          "kind": "tree",
+          "source": "package/libs/gmp",
+          "target": "package/libs/gmp"
+        },
+        {
+          "kind": "tree",
+          "source": "package/libs/pcre2",
+          "target": "package/libs/pcre2"
+        },
+        {
+          "kind": "tree",
+          "source": "package/utils/e2fsprogs",
+          "target": "package/utils/e2fsprogs"
+        },
+        {
+          "kind": "tree",
+          "source": "package/utils/f2fs-tools",
+          "target": "package/utils/f2fs-tools"
+        },
+        {
+          "kind": "tree",
+          "source": "package/system/mtd",
+          "target": "package/system/mtd"
+        },
+        {
+          "kind": "file",
+          "source": "scripts/package-metadata.pl",
+          "target": "scripts/openwrt-sbom/package-metadata.pl"
+        },
+        {
+          "kind": "file",
+          "source": "scripts/metadata.pm",
+          "target": "scripts/openwrt-sbom/metadata.pm"
+        }
+      ],
+      "requested_ref": "master",
+      "resolved_ref": "refs/heads/master",
+      "url": "https://github.com/openwrt/openwrt.git"
+    },
+    "openwrt-security": {
+      "mappings": [
+        {
+          "kind": "recipe-source",
+          "patch_policy": {
+            "100-remove-old-runtime-kernel-support.patch": {
+              "action": "replace",
+              "sha256": "39791ad96b0c158149b9ac6c6f5762abcb62f54de10fb2779943827b3c8d7b38"
+            },
+            "200-ubus_dns.patch": {
+              "action": "replace",
+              "sha256": "db7ad2f386166b338b9cbb202df21e7d35c0ef6a92c586ded7655d3e359e1430"
+            },
+            "210-nftset-netlink-address-sets.patch": {
+              "action": "drop",
+              "sha256": "2810d3e3f31349fe68bf9bc5e45a25396994d6ff9c18cf0bfa22e401c32f965a"
+            }
+          },
+          "recipe_contract": {
+            "local_sha256": "725e8e5b2fae8969f2b39d9a48330ab6e7c8a7c6e1b8749b6c48bfc72826c777",
+            "local_source_sha256": "05ad50fae5ee529a8bb8f6cbed07c405ca6cd6e229177618a3fb8a9545383138",
+            "upstream_sha256": "c6ef326a4b17c6fe47faaefddbcf54d059c0b478172023ff6d073560a93c10ad"
+          },
+          "source": "package/network/services/dnsmasq",
+          "target": "package/network/services/dnsmasq"
+        },
+        {
+          "kind": "recipe-source",
+          "patch_policy": {
+            "002-system-update-RISC-V-CPU-info.patch": {
+              "action": "drop",
+              "sha256": "1cacf538f00e3fe1f5747c5538e28bde42f4f53b4c06fd24f58f7c64793cfd72"
+            }
+          },
+          "recipe_contract": {
+            "local_sha256": "dd54264572e418ea21854014e3993b271c3fc045016da7e380ee4a761bd07614",
+            "local_source_sha256": "85f0085c00cc7c7c9d357548a8f03731b323aa3169756b0ac74dcfcb98985243",
+            "upstream_sha256": "61e985a1c303f902d3e6b091b587b273ca48916682ac44650fcb0e3a2fc8e5bd"
+          },
+          "source": "package/system/procd",
+          "target": "package/system/procd"
+        },
+        {
+          "kind": "recipe-source",
+          "patch_policy": {
+            "001-reduce-log.patch": {
+              "action": "drop",
+              "sha256": "55fe8ec48c53a041bb3c5c3c20ff3bb925c9f6f6b85ae9d4114b322065087cbf"
+            },
+            "002-fix-gcc8-case-label-declaration.patch": {
+              "action": "drop",
+              "sha256": "f065e1453cb8e474fe2b8f502f973259b107e6df67006e265379400db258c192"
+            }
+          },
+          "recipe_contract": {
+            "local_sha256": "303a909932e6d9471d667dd74cbedc15cad23dd8c67035e590045fd191e79507",
+            "local_source_sha256": "78e6ed27b738fd214b71814db898f5557d72e38a61765aea6c80dc6c388971a3",
+            "upstream_sha256": "303a909932e6d9471d667dd74cbedc15cad23dd8c67035e590045fd191e79507"
+          },
+          "source": "package/network/services/odhcpd",
+          "target": "package/network/services/odhcpd"
+        },
+        {
+          "kind": "recipe-source",
+          "patch_policy": {
+            "110-openwrt_targets.patch": {
+              "action": "replace",
+              "sha256": "db37de747443aa36509e3f161899ddadd85683351bef90875f7c647ff6127860"
+            }
+          },
+          "recipe_contract": {
+            "local_sha256": "56f9dcd0cf518e5a3ec4c422972917484d5aa91dd1ef3718aba62952549e91ca",
+            "local_source_sha256": "9f23cfa9bf82e0d610439628bec17c97f25ed459cf95916d63fc336f16dda2ec",
+            "upstream_sha256": "ae33428e2f2eb16b74cfc52575a0248856a7bd4c83d5f6d1120cff4b99e35345"
+          },
+          "source": "package/libs/openssl",
+          "target": "package/libs/openssl"
+        }
+      ],
+      "requested_ref": "openwrt-25.12",
+      "resolved_ref": "refs/heads/openwrt-25.12",
+      "security_content_sha256": "8209a82d32c1fe409b40299fab386bab1282793bc5f2525a1432d6163bd53593",
+      "url": "https://github.com/openwrt/openwrt.git"
+    }
+  }
+}
